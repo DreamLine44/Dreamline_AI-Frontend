@@ -1,0 +1,878 @@
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { ArrowDown, Download, FileUp, MoreHorizontal, Moon, Pencil, Sun, Trash2 } from "lucide-react";
+import { api, apiStream, ApiError } from "../lib/api";
+import { readSse } from "../lib/sse";
+import { STATUS_LABEL, useServiceStatus, type ServiceStatus } from "../lib/useServiceStatus";
+import { downloadText, firstName, greeting, slugify } from "../lib/format";
+import type { Conversation, Coordinates, Message, ResearchStatus, TurnDone } from "../lib/types";
+import { useAuth } from "../context/AuthContext";
+import { useChats } from "../context/ChatsContext";
+import { usePrefs, type VoiceLanguage } from "../context/PreferencesContext";
+import { useTheme } from "../context/ThemeContext";
+import { isLocationFresh, useDeviceLocation } from "../context/LocationContext";
+import { useToast } from "../context/ToastContext";
+import { Logo } from "../components/Logo";
+import Composer, { IMAGE_EXT, TEXT_EXT, fileExt, isImage, type VoiceCompletionResult } from "../components/Composer";
+import MessageView, { splitAttachments, type UiMessage } from "../components/MessageView";
+import AuditFlow from "../components/AuditFlow";
+import { PlanForm } from "../components/PlanForm";
+import { ConfirmDialog, Menu, MenuItem, MenuSep, Modal, Notice, Spinner } from "../components/ui";
+import { matchVoiceCommand } from "../lib/voiceCommands";
+import type { VoiceAssistantStatus } from "../lib/speech";
+
+const MAX_FILES = 4, MAX_FILE = 4 * 1024 * 1024, MAX_TOTAL = 10 * 1024 * 1024, MAX_TEXT_FILE = 256 * 1024;
+const MAX_CONTENT_BYTES = 32 * 1024;
+const CONSENT_KEY = "dreamline.fileConsent";
+
+const SUGGESTIONS = [
+  "Help me turn a rough idea into a step-by-step plan.",
+  "Explain a topic to me in simple words.",
+  "Review the file I attach and tell me what to fix.",
+  "What should I check before a day outdoors?"
+];
+
+interface Turn {
+  content: string;
+  files: File[];
+  research: boolean;
+  coords: Coordinates | null;
+  responseLanguage: VoiceLanguage;
+  researchMode?: "auto" | "search" | "extract";
+  voice?: boolean;
+  voiceUsesTool?: boolean;
+  deviceTelemetry?: {
+    activity: "STATIONARY" | "HANDLING_OR_TILTING" | "WALKING" | "RUNNING" | "IN_VEHICLE" | "UNKNOWN";
+    motionSignal: "uncertain" | "motion_detected" | "no_significant_motion";
+    orientation: "flat" | "upright" | "tilted" | "unknown";
+    headingDegrees: number | null;
+    compassDirection: "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW" | null;
+    speedKmh: number | null;
+    capturedAt: string;
+  } | null;
+}
+
+const VOICE_STATUS_LABEL: Record<VoiceAssistantStatus, string> = {
+  idle: "Voice ready",
+  listening: "Listening",
+  transcribing: "Transcribing",
+  thinking: "Thinking",
+  using_tool: "Using a tool",
+  speaking: "Speaking",
+  interrupted: "Interrupted",
+  unavailable: "Voice unavailable"
+};
+const toUi = (m: Message): UiMessage => ({
+  key: m.id,
+  role: m.role === "assistant" ? "assistant" : "user",
+  content: m.content,
+  ...(m.sources?.length ? { meta: { text: m.content, sources: m.sources } } : {})
+});
+const consentRemembered = () => { try { return sessionStorage.getItem(CONSENT_KEY) === "1"; } catch { return false; } };
+
+export default function Chat() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { user } = useAuth();
+  const draftKey = `dreamline.draft.${user?.id ?? "unknown"}.${id ?? "new"}`;
+  const alwaysResearchPreferenceKey = `dreamline.research.always.${user?.id ?? "unknown"}`;
+  const device = useDeviceLocation();
+  const chats = useChats();
+  const { prefs, set: setPrefs } = usePrefs();
+  const { theme, setTheme } = useTheme();
+  const { status, recheck } = useServiceStatus();
+
+  const [threadConv, setThreadConv] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [olderCursor, setOlderCursor] = useState<number | null>(null);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [threadError, setThreadError] = useState<string | null>(null);
+
+  const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [research, setResearch] = useState(false);
+  const [alwaysResearch, setAlwaysResearch] = useState(false);
+  const [alwaysResearchLoaded, setAlwaysResearchLoaded] = useState(false);
+  const [researchMode, setResearchMode] = useState<"auto" | "search" | "extract">("auto");
+  const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
+  const [shareLocation, setShareLocation] = useState(false);
+  const [researchStatus, setResearchStatus] = useState<ResearchStatus | null>(null);
+  const [sending, setSending] = useState(false);
+  const [speakingMessageKey, setSpeakingMessageKey] = useState<string | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceAssistantStatus>("idle");
+  const [confirmVoiceTracking, setConfirmVoiceTracking] = useState(false);
+  const [startedHere, setStartedHere] = useState(false); // this view created the conversation, so keep the greeting on top
+
+  const [pendingTurn, setPendingTurn] = useState<Turn | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [headMenu, setHeadMenu] = useState<HTMLElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [showJump, setShowJump] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const lastTurn = useRef<Turn | null>(null);
+  const sendLockRef = useRef(false);
+  const justCreated = useRef<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const dragDepth = useRef(0);
+  const speechUtterance = useRef<SpeechSynthesisUtterance | null>(null);
+
+  function stopSpeaking() {
+    const wasSpeaking = speechUtterance.current !== null || speakingMessageKey !== null;
+    if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    speechUtterance.current = null;
+    setSpeakingMessageKey(null);
+    setVoiceStatus(wasSpeaking ? "interrupted" : "idle");
+  }
+
+  function pauseSpeaking() {
+    if (!("speechSynthesis" in window) || !speechUtterance.current) return;
+    window.speechSynthesis.pause();
+    setVoiceStatus("interrupted");
+  }
+
+  function continueSpeaking() {
+    if (!("speechSynthesis" in window) || !speechUtterance.current) return;
+    window.speechSynthesis.resume();
+    setVoiceStatus("speaking");
+  }
+
+  function speakReply(content: string, messageKey: string) {
+    if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") {
+      toast.error("Speech playback is not supported in this browser.");
+      return;
+    }
+    const spokenText = content
+      .replace(/```[\s\S]*?```/g, " Code block omitted. ")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[#*_`~>|]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!spokenText) {
+      toast.error("This reply does not contain text that can be read aloud.");
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    const voice = window.speechSynthesis.getVoices().find((item) => item.voiceURI === prefs.voiceURI)
+      ?? window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase().startsWith(prefs.voiceLanguage.slice(0, 2).toLowerCase()));
+    if (voice) utterance.voice = voice;
+    utterance.lang = voice?.lang ?? prefs.voiceLanguage;
+    utterance.rate = prefs.voiceRate;
+    utterance.pitch = prefs.voicePitch;
+    utterance.volume = prefs.voiceVolume;
+    utterance.onstart = () => {
+      setSpeakingMessageKey(messageKey);
+      setVoiceStatus("speaking");
+    };
+    utterance.onend = () => {
+      if (speechUtterance.current === utterance) {
+        speechUtterance.current = null;
+        setSpeakingMessageKey(null);
+        setVoiceStatus("idle");
+      }
+    };
+    utterance.onerror = (event) => {
+      if (speechUtterance.current !== utterance) return;
+      speechUtterance.current = null;
+      setSpeakingMessageKey(null);
+      setVoiceStatus(event.error === "canceled" || event.error === "interrupted" ? "interrupted" : "unavailable");
+      if (event.error !== "canceled" && event.error !== "interrupted") toast.error("Speech playback stopped unexpectedly.");
+    };
+    window.speechSynthesis.cancel();
+    speechUtterance.current = utterance;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  useEffect(() => () => {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  }, []);
+
+  useEffect(() => { api<ResearchStatus>("/research/status").then(setResearchStatus).catch(() => setResearchStatus(null)); }, []);
+  useEffect(() => {
+    try { setAlwaysResearch(localStorage.getItem(alwaysResearchPreferenceKey) === "true"); }
+    catch { setAlwaysResearch(false); }
+    setAlwaysResearchLoaded(true);
+  }, [alwaysResearchPreferenceKey]);
+  useEffect(() => {
+    if (!alwaysResearchLoaded) return;
+    try {
+      if (alwaysResearch) localStorage.setItem(alwaysResearchPreferenceKey, "true");
+      else localStorage.removeItem(alwaysResearchPreferenceKey);
+    } catch { /* persistent research remains enabled for this session */ }
+  }, [alwaysResearch, alwaysResearchLoaded, alwaysResearchPreferenceKey]);
+  useEffect(() => {
+    let draft: { text?: unknown; researchMode?: unknown } = {};
+    try {
+      const saved = localStorage.getItem(draftKey);
+      if (saved) draft = JSON.parse(saved) as typeof draft;
+    } catch { /* malformed or unavailable local storage */ }
+    setText(typeof draft.text === "string" ? draft.text : "");
+    setResearchMode(draft.researchMode === "search" || draft.researchMode === "extract" ? draft.researchMode : "auto");
+    setLoadedDraftKey(draftKey);
+  }, [draftKey]);
+  useEffect(() => {
+    if (loadedDraftKey !== draftKey) return;
+    try {
+      if (text) localStorage.setItem(draftKey, JSON.stringify({ text, researchMode }));
+      else localStorage.removeItem(draftKey);
+    } catch { /* storage blocked */ }
+  }, [draftKey, loadedDraftKey, text, researchMode]);
+
+  /* --------------------------------- open thread ------------------------------- */
+  useEffect(() => {
+    setThreadError(null);
+    if (justCreated.current === id) { justCreated.current = null; return; }
+    setStartedHere(false);
+    abortRef.current?.abort(); // leaving a thread mid-answer stops that answer
+    setThreadConv(null);
+    if (window.matchMedia("(pointer: fine)").matches) setTimeout(() => inputRef.current?.focus(), 0);
+    if (!id) { setMessages([]); setOlderCursor(null); return; }
+    const ctrl = new AbortController();
+    setLoadingThread(true);
+    api<{ conversation: Conversation; messages: Message[]; nextBefore: number | null }>(`/conversations/${id}?limit=100`, { signal: ctrl.signal })
+      .then((d) => { setThreadConv(d.conversation); setMessages(d.messages.map(toUi)); setOlderCursor(d.nextBefore); stick.current = true; })
+      .catch((e) => { if ((e as Error).name !== "AbortError") setThreadError(e instanceof ApiError ? e.message : "Could not open this conversation."); })
+      .finally(() => setLoadingThread(false));
+    return () => ctrl.abort();
+  }, [id]);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  async function loadOlder() {
+    if (!id || olderCursor === null) return;
+    try {
+      const d = await api<{ messages: Message[]; nextBefore: number | null }>(`/conversations/${id}?limit=100&before=${olderCursor}`);
+      setMessages((prev) => [...d.messages.map(toUi), ...prev]);
+      setOlderCursor(d.nextBefore);
+    } catch (e) { toast.error(e instanceof ApiError ? e.message : "Could not load earlier messages."); }
+  }
+
+  /* ---------------------------------- scrolling -------------------------------- */
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+  function onScroll() {
+    const el = scroller.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    stick.current = near;
+    setShowJump(!near);
+  }
+  function jumpToEnd() {
+    const el = scroller.current;
+    if (el) { stick.current = true; el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }
+  }
+
+  /* ---------------------------------- attachments ------------------------------ */
+  async function captureCameraFrame() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast.error("Camera capture is not supported by this browser.");
+      return;
+    }
+    let stream: MediaStream | null = null;
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      await new Promise<void>((resolve) => {
+        if (video.readyState >= 2) resolve();
+        else video.addEventListener("loadeddata", () => resolve(), { once: true });
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.min(1280, video.videoWidth || 1280);
+      canvas.height = Math.min(720, video.videoHeight || 720);
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Could not prepare the camera frame.");
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((value) => value ? resolve(value) : reject(new Error("Could not encode the camera frame.")), "image/jpeg", 0.82);
+      });
+      const file = new File([blob], `camera-${new Date().toISOString().replace(/[:.]/g,"-")}.jpg`, { type: "image/jpeg" });
+      addFiles([file]);
+      toast.info("Camera frame captured. Local OCR is starting.");
+      try {
+        const { recognize } = await import("tesseract.js");
+        const result = await recognize(file, "eng");
+        const ocr = result.data.text.replace(/\s+/g, " ").trim().slice(0, 4000);
+        if (ocr) {
+          setText((current) => `${current}${current ? "\n" : ""}Visible text detected: ${ocr}`);
+        } else {
+          toast.info("No readable text was detected in the frame.");
+        }
+      } catch {
+        toast.error("The camera frame is attached, but local OCR could not run.");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Camera access was not available.");
+    } finally {
+      stream?.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    }
+  }
+
+  function addFiles(list: FileList | File[] | null) {
+    if (!list || !list.length) return;
+    const next = [...files];
+    for (const file of Array.from(list)) {
+      const image = isImage(file);
+      if (!image && !TEXT_EXT.has(fileExt(file.name))) { toast.error(`“${file.name}” is not supported. Use PNG, JPEG, WEBP or GIF images, or a text or source file. For a whole project, use “Audit a project”.`); continue; }
+      if (file.size > MAX_FILE || (!image && file.size > MAX_TEXT_FILE)) { toast.error(`“${file.name}” is too large (${image ? "4 MiB" : "256 KiB"} maximum).`); continue; }
+      if (next.length >= MAX_FILES) { toast.error("Attach at most four files per message."); break; }
+      if (next.reduce((n, f) => n + f.size, file.size) > MAX_TOTAL) { toast.error("Attachments must total 10 MiB or less."); continue; }
+      if (!next.some((f) => f.name === file.name && f.size === file.size)) next.push(file);
+    }
+    setFiles(next);
+    inputRef.current?.focus();
+  }
+
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+  const dnd = {
+    onDragEnter: (e: DragEvent) => { if (hasFiles(e)) { e.preventDefault(); dragDepth.current++; setDragging(true); } },
+    onDragOver: (e: DragEvent) => { if (hasFiles(e)) e.preventDefault(); },
+    onDragLeave: (e: DragEvent) => { if (hasFiles(e) && --dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } },
+    onDrop: (e: DragEvent) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles(e.dataTransfer.files); }
+  };
+
+  async function runVoiceCommand(command: NonNullable<ReturnType<typeof matchVoiceCommand>>) {
+    switch (command) {
+      case "stop":
+        stopSpeaking();
+        abortRef.current?.abort();
+        setVoiceStatus("interrupted");
+        return;
+      case "pause":
+        pauseSpeaking();
+        return;
+      case "continue":
+        continueSpeaking();
+        return;
+      case "repeat": {
+        const previous = [...messages].reverse().find((message) => message.role === "assistant" && !message.state && message.content.trim());
+        if (previous) speakReply(previous.content, previous.key);
+        else toast.info("There is no completed reply to repeat yet.");
+        return;
+      }
+      case "slower":
+        setPrefs({ voiceRate: Math.max(0.75, Number((prefs.voiceRate - 0.2).toFixed(2))) });
+        toast.info(prefs.voiceRate <= 0.75 ? "Speech is already at its slowest setting." : "I’ll speak more slowly.");
+        return;
+      case "new_chat":
+        stopSpeaking();
+        navigate("/chat");
+        return;
+      case "open_chat":
+        navigate("/chat");
+        return;
+      case "open_research":
+        navigate("/research");
+        return;
+      case "open_nearby":
+        navigate("/nearby");
+        return;
+      case "open_plans":
+        navigate("/plans");
+        return;
+      case "open_settings":
+        navigate("/settings");
+        return;
+      case "enable_research":
+        if (researchStatus?.enabled) {
+          setResearch(true);
+          setResearchMode("auto");
+          toast.info("Web research is enabled for the next message. Review it before sending.");
+        } else {
+          toast.error("Web research is not configured on this server.");
+        }
+        return;
+      case "disable_research":
+        setResearch(false);
+        setResearchMode("auto");
+        return;
+      case "start_location_tracking":
+        setConfirmVoiceTracking(true);
+        return;
+      case "stop_location_tracking":
+        device.stopTracking();
+        return;
+      case "stop_sharing_location":
+        setShareLocation(false);
+        return;
+      case "share_location": {
+        const coords = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request();
+        if (coords) {
+          setShareLocation(true);
+          toast.info("Your current location is ready to share with the next message.");
+        } else {
+          toast.error(device.error ?? "Could not get your location.");
+        }
+        return;
+      }
+      case "switch_english":
+        setPrefs({ voiceLanguage: "en-US", voiceURI: "" });
+        return;
+      case "switch_spanish":
+        setPrefs({ voiceLanguage: "es-ES", voiceURI: "" });
+        return;
+    }
+  }
+
+  function voiceIntent(content: string) {
+    const normalized = content.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const extraction = /\b(?:read|summari[sz]e|lee|resume)\b/i.test(normalized) &&
+      /\b(?:this|the|esta|este|la|el)\s+(?:web\s?page|page|website|pagina|sitio\s+web)\b/i.test(normalized) &&
+      /https:\/\/[^\s<>"'`]+/i.test(content);
+    const explicitPlace = /\b(?:in|for|en|para)\s+(?:(?:the|el|la)\s+)?(?!(?:my|our|this|that|morning|afternoon|evening|night|today|tomorrow|here|near|area|location|city|town|zona|ubicacion|aqui)\b)[\p{L}][\p{L}'-]{2,}/iu.test(content);
+    const weather = /\b(?:weather|temperature|tiempo|clima|temperatura)\b/i.test(normalized);
+    const explicitSearch = /\b(?:search the web|search online|look up|research|latest news|latest information|current news|find the latest|search for the latest|busca(?:r)?\s+(?:en\s+)?(?:la\s+)?(?:web|internet)|busca(?:r)?\s+(?:las?\s+)?(?:ultimas?|recientes?)|investiga(?:r)?)\b/i.test(normalized);
+    const freshRequest = /\b(?:today|right now|currently|current|latest|most recent|as of|live|real[-\s]time|up[-\s]to[-\s]date|hoy|ahora|actual|actualmente|ultimo|ultima|reciente)\b/i.test(normalized) &&
+      /\b(?:who|what|when|where|how|tell me|find|quien|que|cuando|donde|como|dime|busca)\b/i.test(normalized);
+    const webSearch = extraction || explicitSearch || freshRequest ||
+      (weather && explicitPlace);
+    const location = /\b(?:where am i|my location|near me|nearby|nearest|closest|temperature here|donde estoy|mi ubicacion|cerca de mi|cercan[oa]s?|mas cercan[oa]|aqui)\b/i.test(normalized) ||
+      (weather && !explicitPlace);
+    return { researchMode: extraction ? "extract" as const : webSearch ? "search" as const : undefined, location };
+  }
+
+  async function completeVoiceInput(content: string, autoSend: boolean): Promise<VoiceCompletionResult> {
+    const command = matchVoiceCommand(content);
+    if (command) {
+      await runVoiceCommand(command);
+      return "command";
+    }
+
+    const intent = voiceIntent(content);
+    const asksResearch = Boolean(intent.researchMode);
+    const researchEnabled = researchStatus?.enabled === true;
+    const shouldResearch = research || alwaysResearch || (asksResearch && researchEnabled);
+    if (autoSend && asksResearch && !researchEnabled) {
+      setText(content);
+      toast.error("Web research is not configured; the transcript is available to send without live research.");
+      return "keep";
+    }
+    const wantsLocation = shareLocation || device.alwaysShareLocation || intent.location;
+    const coords = wantsLocation
+      ? device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request()
+      : null;
+
+    if (wantsLocation && !coords) {
+      if (autoSend) setText(content);
+      toast.error(device.error ?? "Allow location access to answer that local voice request.");
+      return "keep";
+    }
+
+    if (!autoSend) {
+      if (asksResearch && researchEnabled) {
+        setResearch(true);
+        setResearchMode(intent.researchMode ?? "auto");
+        toast.info(intent.researchMode === "extract" ? "Website extraction is ready for the next message." : "Web research is ready for the next message.");
+      } else if (asksResearch) {
+        toast.error("Web research is not configured; the transcript is still available to send.");
+      }
+      if (intent.location && coords) {
+        setShareLocation(true);
+        toast.info("A fresh location is ready to share with this message.");
+      }
+      return "keep";
+    }
+
+    const turn: Turn = {
+      content,
+      files: [],
+      research: shouldResearch,
+      ...(shouldResearch && (alwaysResearch || (research && researchMode === "search"))
+        ? { researchMode: "search" as const }
+        : shouldResearch && intent.researchMode ? { researchMode: intent.researchMode } : {}),
+      coords: coords ?? null,
+      responseLanguage: prefs.voiceLanguage,
+      voice: true,
+      voiceUsesTool: Boolean(shouldResearch || intent.location),
+      deviceTelemetry: device.sensorReading ? {
+        activity: device.activityEstimate,
+        motionSignal: device.sensorReading.motionSignal,
+        orientation: device.sensorReading.orientation,
+        headingDegrees: device.sensorReading.headingDegrees ?? null,
+        compassDirection: device.sensorReading.compassDirection ?? null,
+        speedKmh: coords?.speed !== undefined ? coords.speed * 3.6 : null,
+        capturedAt: device.sensorReading.capturedAt
+      } : null
+    };
+    startTurn(turn);
+    return "submitted";
+  }
+
+  /* ------------------------------------ sending -------------------------------- */
+  async function requestSend() {
+    if (sending || sendLockRef.current || pendingTurn) return;
+    const content = text.trim();
+    if (!content && !files.length) return;
+    if (new TextEncoder().encode(content).length > MAX_CONTENT_BYTES) { toast.error("That message is too long (32 KiB maximum)."); return; }
+    sendLockRef.current = true;
+    let turnStarted = false;
+    try {
+      const shouldShareLocation = shareLocation || device.alwaysShareLocation;
+      let sharedCoordinates: Coordinates | null = null;
+      if (shouldShareLocation) {
+        sharedCoordinates = device.coords && isLocationFresh(device.coords.timestamp)
+          ? device.coords
+          : await device.request();
+        if (!sharedCoordinates) {
+          toast.error(device.error ?? "Could not refresh your location. The message was not sent.");
+          return;
+        }
+      }
+      stopSpeaking();
+      const turn: Turn = {
+        content: content || "Please analyze the attached file(s).",
+        files,
+        research: research || alwaysResearch,
+        ...(alwaysResearch
+          ? { researchMode: "search" as const }
+          : research && researchMode !== "auto" ? { researchMode } : {}),
+        coords: sharedCoordinates ? {
+          latitude: sharedCoordinates.latitude,
+          longitude: sharedCoordinates.longitude,
+          accuracy: sharedCoordinates.accuracy,
+          timestamp: sharedCoordinates.timestamp
+        } : null,
+        deviceTelemetry: device.sensorReading ? {
+          activity: device.activityEstimate,
+          motionSignal: device.sensorReading.motionSignal,
+          orientation: device.sensorReading.orientation,
+          headingDegrees: device.sensorReading.headingDegrees ?? null,
+          compassDirection: device.sensorReading.compassDirection ?? null,
+          speedKmh: sharedCoordinates?.speed !== undefined ? sharedCoordinates.speed * 3.6 : null,
+          capturedAt: device.sensorReading.capturedAt
+        } : null,
+        responseLanguage: prefs.voiceLanguage
+      };
+      if (files.length && !consentRemembered()) { setPendingTurn(turn); return; }
+      startTurn(turn);
+      turnStarted = true;
+    } finally {
+      if (!turnStarted) sendLockRef.current = false;
+    }
+  }
+
+  function startTurn(turn: Turn) {
+    setPendingTurn(null);
+    setText(""); setFiles([]); setResearch(false); setResearchMode("auto"); setShareLocation(false);
+    void runTurn(turn);
+  }
+
+  async function toggleAlwaysLocation() {
+    if (device.alwaysShareLocation) {
+      device.disableAlwaysShareLocation();
+      return;
+    }
+    const coords = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request();
+    if (coords) device.enableAlwaysShareLocation();
+    else toast.error(device.error ?? "Could not enable continuous location sharing.");
+  }
+
+  async function toggleLocation() {
+    if (shareLocation) { setShareLocation(false); return; }
+    const coords = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request();
+    if (coords) setShareLocation(true); else toast.error(device.error ?? "Could not get your location.");
+  }
+
+  async function runTurn(turn: Turn, retryKey?: string) {
+    stopSpeaking();
+    const stamp = Date.now();
+    const botKey = `a-${stamp}`;
+    const userKey = `u-${stamp}`;
+    const shown = turn.files.length ? `${turn.content}\n\n${turn.files.map((f) => `[Attached file: ${f.name}]`).join("\n\n")}` : turn.content;
+    const failedIndex = retryKey ? messages.findIndex((message) => message.key === retryKey) : -1;
+    const retryUser = failedIndex > 0 && messages[failedIndex - 1].role === "user" ? messages[failedIndex - 1] : undefined;
+    const userKeyToPersist = retryUser?.key ?? userKey;
+    stick.current = true;
+    setMessages((prev) => [
+      ...(retryKey
+        ? [...prev.filter((m) => m.key !== retryKey), ...(!retryUser ? [{ key: userKey, role: "user" as const, content: shown }] : [])]
+        : [...prev, { key: userKey, role: "user" as const, content: shown }]),
+      { key: botKey, role: "assistant", content: "", state: "streaming" }
+    ]);
+    lastTurn.current = turn;
+    setSending(true);
+    if (turn.voice) setVoiceStatus(turn.voiceUsesTool ? "using_tool" : "thinking");
+
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const patch = (fn: (m: UiMessage) => UiMessage) => setMessages((prev) => prev.map((m) => (m.key === botKey ? fn(m) : m)));
+    let answer = "";
+
+    try {
+      let conversationId = id;
+      if (!conversationId) {
+        const created = await api<{ conversation: Conversation }>("/conversations", { method: "POST", body: {} });
+        conversationId = created.conversation.id;
+        justCreated.current = conversationId;
+        setStartedHere(true);
+        chats.touch(created.conversation);
+        navigate(`/chat/${conversationId}`, { replace: true });
+      }
+
+      let retryMessageId: string | undefined;
+      if (retryKey) {
+        const detail = await api<{ messages: Message[] }>(`/conversations/${conversationId}?limit=100`);
+        const lastMessage = detail.messages.at(-1);
+        if (lastMessage?.role === "user" && lastMessage.content === shown) retryMessageId = lastMessage.id;
+      }
+
+      let init;
+      if (turn.files.length) {
+        const form = new FormData();
+        form.append("content", turn.content);
+        form.append("confirmProviderProcessing", "true");
+        if (retryMessageId) form.append("retryMessageId", retryMessageId);
+        if (turn.research) form.append("research", "true");
+        if (turn.research && turn.researchMode) form.append("researchMode", turn.researchMode);
+        form.append("responseLanguage", turn.responseLanguage);
+        if (turn.coords) form.append("locationContext", JSON.stringify(turn.coords));
+        if (turn.deviceTelemetry) form.append("deviceTelemetry", JSON.stringify(turn.deviceTelemetry));
+        turn.files.forEach((f) => form.append("attachments", f, f.name));
+        init = { method: "POST", form, signal: ctrl.signal };
+      } else {
+        init = { method: "POST", signal: ctrl.signal, body: {
+          content: turn.content,
+          ...(retryMessageId ? { retryMessageId } : {}),
+          ...(turn.research ? { research: true } : {}),
+          ...(turn.research && turn.researchMode ? { researchMode: turn.researchMode } : {}),
+          responseLanguage: turn.responseLanguage,
+          ...(turn.coords ? { locationContext: turn.coords } : {}),
+          ...(turn.deviceTelemetry ? { deviceTelemetry: turn.deviceTelemetry } : {})
+        } };
+      }
+
+      const response = await apiStream(`/conversations/${conversationId}/stream`, init);
+      if (response.status === 204) throw new ApiError("The assistant returned no response. Try again.", 204, "EMPTY");
+
+      for await (const event of readSse(response)) {
+        if (event.type === "text") {
+          if (turn.voice) setVoiceStatus("thinking");
+          answer += String(event.delta ?? "");
+          patch((m) => ({ ...m, content: answer }));
+        } else if (event.type === "tool_call") {
+          if (turn.voice) setVoiceStatus("using_tool");
+        } else if (event.type === "done") {
+          const done = event.response as TurnDone;
+          if (!answer && done.result?.text) answer = done.result.text;
+          const visibleAnswer = done.result?.transient ? answer : done.assistantMessage?.content ?? answer;
+          if (done.userMessage?.id) {
+            setMessages((prev) => prev.map((m) => m.key === userKeyToPersist ? { ...m, key: done.userMessage.id } : m));
+          }
+          patch((m) => ({ ...m, key: done.assistantMessage?.id ?? m.key, content: visibleAnswer, state: undefined, meta: done.result }));
+          if (prefs.autoSpeak) speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
+          else if (turn.voice) setVoiceStatus("idle");
+          chats.touch(done.conversation);
+          if (done.conversation) setThreadConv(done.conversation);
+        } else if (event.type === "error") {
+          const err = event.error as { message?: string } | undefined;
+          throw new ApiError(err?.message ?? "The response stream failed.", 500, "STREAM_ERROR");
+        }
+      }
+      patch((m) => (m.state === "streaming" ? { ...m, state: undefined, content: m.content || "The response ended before any text arrived." } : m));
+    } catch (e) {
+      if ((e as Error).name === "AbortError") {
+        patch((m) => ({ ...m, state: "stopped", content: answer || "Stopped." }));
+        if (turn.voice) setVoiceStatus("interrupted");
+      } else {
+        const message = e instanceof ApiError ? e.message : "Something went wrong.";
+        patch((m) => ({ ...m, state: "error", content: answer ? `${answer}\n\n(Response interrupted: ${message})` : message }));
+        if (turn.voice) setVoiceStatus("unavailable");
+        if (!answer) toast.error(message);
+        void recheck();
+      }
+    } finally {
+      setSending(false);
+      sendLockRef.current = false;
+      if (abortRef.current === ctrl) abortRef.current = null;
+      inputRef.current?.focus();
+    }
+  }
+
+  async function editMessage(messageId: string, content: string) {
+    if (sending || !id) return;
+    try {
+      const { message } = await api<{ message: Message }>(`/conversations/${id}/messages/${messageId}`, {
+        method: "PATCH",
+        body: { content }
+      });
+      setMessages((prev) => prev.map((item) => item.key === messageId ? { ...item, content: message.content } : item));
+      toast.success("Message updated.");
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Could not update that message.");
+    }
+  }
+
+  async function deleteMessage(messageId: string) {
+    if (!id) return;
+    try {
+      await api(`/conversations/${id}/messages/${messageId}`, { method: "DELETE" });
+      setMessages((prev) => prev.filter((item) => item.key !== messageId));
+      toast.success("Message deleted.");
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Could not delete that message.");
+    }
+  }
+
+  function dismissMessage(key: string) { setMessages((prev) => prev.filter((m) => m.key !== key)); }
+
+  function exportChat() {
+    const title = threadConv?.title ?? "Conversation";
+    const body = messages.filter((m) => m.content).map((m) => {
+      const { text: t, names } = m.role === "user" ? splitAttachments(m.content) : { text: m.content, names: [] as string[] };
+      return `**${m.role === "user" ? "You" : "DreamLine AI"}**\n\n${t}${names.length ? `\n\n_Attached: ${names.join(", ")}_` : ""}`;
+    }).join("\n\n---\n\n");
+    downloadText(`${slugify(title)}.md`, `# ${title}\n\n${body}\n`);
+  }
+
+  const active = chats.conversations.find((c) => c.id === id) ?? threadConv;
+  const showGreeting = !id || startedHere;
+  const fresh = showGreeting && messages.length === 0;
+  const lastKey = messages.at(-1)?.key;
+  const dark = theme === "dark" || (theme === "system" && typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  const composer = (
+    <Composer
+      text={text} setText={setText} files={files} onAddFiles={addFiles} onRemoveFile={(f) => setFiles((l) => l.filter((x) => x !== f))}
+      research={research} setResearch={setResearch} canResearch={researchStatus?.enabled === true}
+      alwaysResearch={alwaysResearch} setAlwaysResearch={setAlwaysResearch}
+      location={shareLocation} locating={device.loading} toggleLocation={() => void toggleLocation()}
+      alwaysLocation={device.alwaysShareLocation} toggleAlwaysLocation={() => void toggleAlwaysLocation()}
+      speechLanguage={prefs.voiceLanguage} recognitionMode={prefs.recognitionMode} autoSendVoice={prefs.autoSendVoice}
+      localContinuousVoice={prefs.localContinuousVoice} bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null}
+      onVoiceStart={stopSpeaking} onVoiceComplete={completeVoiceInput} onVoiceState={setVoiceStatus}
+      onToggleVoiceResponses={() => setPrefs({ autoSpeak: !prefs.autoSpeak })}
+      sending={sending} onSend={requestSend} onStop={() => abortRef.current?.abort()} inputRef={inputRef}
+      maxInputBytes={MAX_CONTENT_BYTES}
+      onNewPlan={() => setPlanOpen(true)} onAudit={() => setAuditOpen(true)} onGenerateImage={() => navigate("/images")} onReadPage={() => navigate("/research")}
+      onCaptureCamera={() => void captureCameraFrame()}
+      placeholder={fresh ? "Ask me anything…" : undefined}
+    />
+  );
+
+  return (
+    <div className="chat" {...dnd}>
+      {dragging && <div className="drop-overlay"><FileUp size={30} /><strong>Drop to attach</strong><span>Images and text or source files, up to four per message</span></div>}
+
+      <div className="thread-head">
+        <div className="thread-id">
+          <h1 className="thread-title">
+            {id && active
+              ? <button className="title-btn" onClick={() => chats.askRename(active)} title="Rename this chat">{active.title}</button>
+              : "New chat"}
+          </h1>
+          <span className={`status-pill ${status}`} title="Conversation database readiness only; this does not report AI-provider or web-search availability."><i aria-hidden />{STATUS_LABEL[status]}</span>
+        </div>
+        <div className="row">
+          <button className="icon-btn" onClick={() => setTheme(dark ? "light" : "dark")} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} title={dark ? "Light theme" : "Dark theme"}>
+            {dark ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+          {id && (
+            <button className="icon-btn" onClick={(e) => setHeadMenu(headMenu ? null : e.currentTarget)} aria-label="Conversation options" aria-haspopup="menu"><MoreHorizontal size={19} /></button>
+          )}
+        </div>
+      </div>
+      {headMenu && active && (
+        <Menu anchor={headMenu} onClose={() => setHeadMenu(null)} align="end">
+          <MenuItem icon={<Pencil size={16} />} onClick={() => { chats.askRename(active); setHeadMenu(null); }}>Rename</MenuItem>
+          <MenuItem icon={<Download size={16} />} onClick={() => { exportChat(); setHeadMenu(null); }}>Export as Markdown</MenuItem>
+          <MenuSep />
+          <MenuItem icon={<Trash2 size={16} />} danger onClick={() => { chats.askDelete(active); setHeadMenu(null); }}>Delete</MenuItem>
+        </Menu>
+      )}
+
+      <div className="messages" ref={scroller} onScroll={onScroll}>
+        {loadingThread && <div className="center pad"><Spinner label="Opening conversation" /></div>}
+        {threadError && <Notice tone="error">{threadError}</Notice>}
+        {olderCursor !== null && <button className="btn ghost sm center-btn" onClick={() => void loadOlder()}>Load earlier messages</button>}
+        <div className="message-col">
+          {showGreeting && (
+            <Standby name={firstName(user?.displayName ?? "there")} status={status}
+              suggestions={fresh && prefs.showSuggestions ? SUGGESTIONS : []}
+              onPick={(s) => { setText(s); inputRef.current?.focus(); }} />
+          )}
+          {messages.map((m) => (
+            <MessageView key={m.key} message={m}
+              onEdit={sending || m.key.startsWith("u-") ? undefined : (content) => void editMessage(m.key, content)}
+              onDelete={sending || m.key.startsWith("u-") ? undefined : () => void deleteMessage(m.key)}
+              onRetry={m.key === lastKey && !sending && lastTurn.current ? () => void runTurn(lastTurn.current!, m.key) : undefined}
+              onDismiss={m.key === lastKey && !sending ? () => dismissMessage(m.key) : undefined}
+              onSpeak={() => speakReply(m.content, m.key)}
+              onStopSpeaking={stopSpeaking}
+              speaking={speakingMessageKey === m.key} />
+          ))}
+        </div>
+      </div>
+      <div className="composer-wrap">
+        <div className={`voice-status ${voiceStatus}`} role="status" aria-live="polite">
+          <span aria-hidden />
+          <strong>{VOICE_STATUS_LABEL[voiceStatus]}</strong>
+          {voiceStatus === "idle" && <span className="muted">Microphone is off until you start it.</span>}
+        </div>
+        {speakingMessageKey && <p className="small muted" role="status">Speaking reply… <button className="link" onClick={stopSpeaking}>Stop speaking</button></p>}
+        {showJump && <button className="jump" onClick={jumpToEnd} aria-label="Scroll to latest"><ArrowDown size={16} /></button>}
+        {composer}
+      </div>
+
+      {pendingTurn && <FileConsent files={pendingTurn.files} onCancel={() => setPendingTurn(null)}
+        onConfirm={(remember) => { if (remember) { try { sessionStorage.setItem(CONSENT_KEY, "1"); } catch { /* storage blocked */ } } startTurn(pendingTurn); }} />}
+      {confirmVoiceTracking && (
+        <ConfirmDialog title="Start location tracking?" confirmLabel="Start tracking" onCancel={() => setConfirmVoiceTracking(false)}
+          onConfirm={() => { setConfirmVoiceTracking(false); device.startTracking(); }}>
+          <p>Tracking uses browser location while this tab is visible, pauses when hidden, and keeps a bounded history in this tab only. You can stop it at any time.</p>
+        </ConfirmDialog>
+      )}
+      {auditOpen && <Modal title="Audit a project" wide onClose={() => setAuditOpen(false)}><AuditFlow /></Modal>}
+      {planOpen && <PlanForm initial={null} onClose={() => setPlanOpen(false)} onSaved={() => { setPlanOpen(false); toast.success("Plan added. The assistant will use it as context until it’s completed."); }} />}
+    </div>
+  );
+}
+
+/** The assistant's opening message in a new chat. It lives only in the browser and is not saved to the conversation. */
+function Standby({ name, status, suggestions, onPick }: { name: string; status: ServiceStatus; suggestions: string[]; onPick: (s: string) => void }) {
+  const offline = status === "offline";
+  return (
+    <article className="msg assistant standby">
+      <span className="msg-avatar" aria-hidden><Logo size={26} /></span>
+      <div className="msg-main">
+        <div className="bubble">
+          <div className="md">
+            {offline
+              ? <p><strong>{greeting()}, {name}.</strong> I can’t reach the server right now. Check that the backend is running and your connection is working; I’ll be ready as soon as it is.</p>
+              : <p><strong>{greeting()}, {name}.</strong> I’m here and ready. Ask me anything, or tap <strong>+</strong> to add a file, image or project, or to turn on web research.</p>}
+          </div>
+        </div>
+        {suggestions.length > 0 && (
+          <div className="suggestions">
+            {suggestions.map((s) => <button key={s} className="suggestion" onClick={() => onPick(s)}>{s}</button>)}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function FileConsent({ files, onConfirm, onCancel }: { files: File[]; onConfirm: (remember: boolean) => void; onCancel: () => void }) {
+  const [remember, setRemember] = useState(false);
+  return (
+    <ConfirmDialog title="Send files to the AI provider?" confirmLabel="Send" onConfirm={() => onConfirm(remember)} onCancel={onCancel}>
+      <p>The provider will receive the contents of:</p>
+      <ul className="plain-list">{files.map((f) => <li key={f.name + f.size}>{f.name}{IMAGE_EXT.has(fileExt(f.name)) ? " (image)" : ""}</li>)}</ul>
+      <p className="muted small">Only the file names are saved in your conversation history.</p>
+      <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>Don’t ask again in this browser tab</span></label>
+    </ConfirmDialog>
+  );
+}
