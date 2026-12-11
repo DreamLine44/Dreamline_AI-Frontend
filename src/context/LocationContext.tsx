@@ -91,7 +91,7 @@ interface LocationValue {
 const Ctx = createContext<LocationValue | null>(null);
 
 const MESSAGES: Record<number, string> = {
-  1: "Location permission was denied. Allow it in your browser's site settings to share your position.",
+  1: "Location permission is blocked for this site. Turn on device location, then use the address-bar or lock icon to open site settings, set Location to Allow, and reload. DreamLine cannot change browser permission from inside the app.",
   2: "Your device could not determine its position. Try again somewhere with better signal.",
   3: "Finding your position took too long. Try again."
 };

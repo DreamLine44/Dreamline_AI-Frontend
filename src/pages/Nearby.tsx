@@ -55,6 +55,11 @@ export default function NearbyPage() {
   const geocodeAccuracyLimit = preciseLookup ? 100 : 5000;
   const nativeApp = isNativeApp();
   const wakeLockSupported = !nativeApp && typeof navigator !== "undefined" && "wakeLock" in navigator;
+  const browserLocationHelp = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    ? "On iPhone/iPad: tap the AA or lock icon in the address bar, open Website Settings, set Location to Allow, then reload."
+    : /Android/i.test(navigator.userAgent)
+      ? "On Android: tap the lock icon next to the address, open Permissions, set Location to Allow, then reload."
+      : "Click the lock/site icon next to the address, open Site settings, set Location to Allow, then reload.";
 
   useEffect(() => {
     let active = true;
@@ -171,7 +176,7 @@ export default function NearbyPage() {
                   {device.coords.altitude !== undefined && <div><dt>Altitude</dt><dd>{Math.round(device.coords.altitude)} m</dd></div>}
                 </dl>
                 <div className="nearby-action-row">
-                  <button className="btn primary" onClick={() => void device.request()} disabled={device.loading}>
+                  <button className="btn primary" onClick={() => void device.request()} disabled={device.loading || device.permission === "denied"}>
                     <RefreshCw size={16} /> {device.loading ? <Spinner label="Updating location" /> : "Update location"}
                   </button>
                   <button className="btn danger-outline" onClick={forgetLocation}>
@@ -186,7 +191,7 @@ export default function NearbyPage() {
                   <strong>No location shared yet</strong>
                   <p className="small muted">Share a one-time fix to see local information. Your browser or device will ask for permission.</p>
                 </div>
-                <button className="btn primary" onClick={() => void device.request()} disabled={device.loading}>
+                <button className="btn primary" onClick={() => void device.request()} disabled={device.loading || device.permission === "denied"}>
                   <MapPin size={16} /> {device.loading ? <Spinner label="Finding location" /> : "Share location once"}
                 </button>
               </div>
@@ -285,7 +290,11 @@ export default function NearbyPage() {
           </details>
         )}
         {device.permission === "denied" && (
-          <Notice tone="warn">Location permission is off. Allow access in {nativeApp ? "device app settings" : "browser site settings"} to use location-based features.</Notice>
+          <Notice tone="warn">
+            Location permission is blocked for this site. Turn on device location first, then
+            {nativeApp ? " allow location in the app's device settings." : ` ${browserLocationHelp}`}
+            {" "}DreamLine cannot change browser permission from inside the app.
+          </Notice>
         )}
         <details className="nearby-details">
           <summary>About privacy and location accuracy</summary>
