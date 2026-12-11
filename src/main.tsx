@@ -9,6 +9,8 @@ createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictM
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => {});
+    void navigator.serviceWorker.register("/sw.js").catch((error: unknown) => {
+      console.error("DreamLine service worker registration failed.", error);
+    });
   });
 }

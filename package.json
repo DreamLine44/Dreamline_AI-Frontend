@@ -3,15 +3,32 @@
   "private": true,
   "version": "1.2.0",
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:backend": "tsc --noEmit && vite build --mode backend",
+    "build:native": "tsc --noEmit && vite build --mode native",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "smoke:deployment": "node scripts/deployment-smoke.mjs",
+    "native:sync": "npm run build:native && npx cap sync",
+    "native:sync:android": "npm run build:native && npx cap sync android",
+    "native:sync:ios": "npm run build:native && npx cap sync ios",
+    "native:android": "npm run native:sync:android && npx cap open android",
+    "native:ios": "npm run native:sync:ios && npx cap open ios"
   },
   "dependencies": {
+    "@capacitor-community/background-geolocation": "^2.0.0",
+    "@capacitor/camera": "^9.0.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/geolocation": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@tesseract.js-data/eng": "1.0.0",
     "lucide-react": "^1.88.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -21,10 +38,18 @@
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/ios": "^9.1.1",
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^5.9.3",
     "vite": "^8.4.2"
+  },
+  "overrides": {
+    "@capacitor/cli": {
+      "tar": "8.0.2"
+    }
   }
 }

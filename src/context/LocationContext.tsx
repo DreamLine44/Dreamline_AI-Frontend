@@ -1,39 +1,73 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import type { Location as BackgroundLocation } from "@capacitor-community/background-geolocation";
+import type { Position as NativePosition } from "@capacitor/geolocation";
 import type { Coordinates } from "../lib/types";
 import {
   DeviceMotionService,
+  estimateActivity,
   type DeviceMotionSignal,
   type DeviceSensorReading
 } from "../lib/deviceMotion";
+import {
+  checkNativeLocationPermission,
+  clearNativeWatch,
+  getNativeCurrentPosition,
+  isNativeApp,
+  requestNativeBackgroundNotificationPermission,
+  requestNativeLocationPermission,
+  startNativeBackgroundLocation,
+  stopNativeBackgroundLocation,
+  watchNativePosition
+} from "../lib/nativeLocation";
+import {
+  isNativeSensorsAvailable,
+  startNativeSensorStream,
+  stopNativeSensorStream,
+  type NativeSensorSample
+} from "../lib/nativeSensors";
 import { useAuth } from "./AuthContext";
 
 const STALE_AFTER_MS = 2 * 60 * 1000;
 const MAX_HISTORY = 100;
 const MAX_MOVEMENT_GAP_MS = 5 * 60 * 1000;
+const MAX_MOVEMENT_FIX_GAP_MS = 2 * 60 * 1000;
 
 export type LocationPermission = "granted" | "prompt" | "denied" | "unknown";
 export type MovementState = "moving" | "stationary" | "uncertain";
+export type LocationMovementSource = "location_speed" | "location_delta" | "unknown";
 export type ActivityEstimate = "STATIONARY" | "HANDLING_OR_TILTING" | "WALKING" | "RUNNING" | "IN_VEHICLE" | "UNKNOWN";
+export type DeviceFormFactor = "mobile" | "tablet" | "desktop" | "unknown";
 
-export interface LocationHistoryEntry extends Coordinates {
-  source: "browser_geolocation";
+export interface LocationFix extends Coordinates {
+  movementState: MovementState;
+  movementSource: LocationMovementSource;
+}
+
+export interface LocationHistoryEntry extends LocationFix {
+  source: "browser_geolocation" | "native_geolocation" | "native_background_geolocation";
   movement: MovementState;
   confidence: "high" | "medium" | "low";
   distanceFromPreviousMeters?: number;
 }
 
 interface LocationValue {
-  coords: Coordinates | null;
+  coords: LocationFix | null;
   isCurrent: boolean;
   loading: boolean;
   error: string | null;
   permission: LocationPermission;
-  trackingState: "off" | "active" | "paused";
+  trackingState: "off" | "starting" | "active" | "paused";
+  trackingMode: "foreground" | "background";
+  trackingNotice: string | null;
   alwaysShareLocation: boolean;
+  shareMotionTelemetry: boolean;
+  setShareMotionTelemetry: (enabled: boolean) => void;
   history: LocationHistoryEntry[];
   movement: MovementState;
   distanceTravelledMeters: number;
   motionState: "off" | "starting" | "active" | "paused" | "unavailable";
+  motionSupported: boolean | null;
+  deviceFormFactor: DeviceFormFactor;
   motionSignal: DeviceMotionSignal;
   sensorReading: DeviceSensorReading | null;
   activityEstimate: ActivityEstimate;
@@ -41,7 +75,7 @@ interface LocationValue {
   wakeLockActive: boolean;
   wakeLockError: string | null;
   motionError: string | null;
-  request: () => Promise<Coordinates | null>;
+  request: () => Promise<LocationFix | null>;
   startTracking: () => void;
   pauseTracking: () => void;
   stopTracking: () => void;
@@ -86,39 +120,106 @@ function confidenceFor(accuracy: number): LocationHistoryEntry["confidence"] {
   return "low";
 }
 
+function detectDeviceFormFactor(): DeviceFormFactor {
+  if (typeof navigator === "undefined" || typeof window === "undefined") return "unknown";
+  const userAgent = navigator.userAgent;
+  if (/\b(iPad|Tablet|PlayBook|Silk)\b/i.test(userAgent) ||
+      (/Macintosh/i.test(userAgent) && navigator.maxTouchPoints > 1)) return "tablet";
+  if (/\b(iPhone|iPod|Android.*Mobile|Windows Phone|Mobile)\b/i.test(userAgent)) return "mobile";
+  if (window.matchMedia("(pointer: fine)").matches) return "desktop";
+  return "unknown";
+}
+
 function clearWatch(watchId: MutableRefObject<number | null>) {
   if (watchId.current === null) return;
   navigator.geolocation.clearWatch(watchId.current);
   watchId.current = null;
 }
 
+async function clearNativeLocationWatches(
+  foregroundWatchId: MutableRefObject<string | null>,
+  backgroundWatchId: MutableRefObject<string | null>
+) {
+  const errors: string[] = [];
+  if (foregroundWatchId.current) {
+    const id = foregroundWatchId.current;
+    try {
+      await clearNativeWatch(id);
+      if (foregroundWatchId.current === id) foregroundWatchId.current = null;
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "Could not remove the native foreground location watcher.");
+    }
+  }
+  if (backgroundWatchId.current) {
+    const id = backgroundWatchId.current;
+    try {
+      await stopNativeBackgroundLocation(id);
+      if (backgroundWatchId.current === id) backgroundWatchId.current = null;
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "Could not remove the native background location watcher.");
+    }
+  }
+  if (errors.length) throw new Error(errors.join(" "));
+}
+
+async function releaseNativeSensors(listener: { remove: () => Promise<void> } | null) {
+  const errors: string[] = [];
+  try {
+    await listener?.remove();
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : "Could not remove the native sensor listener.");
+  }
+  try {
+    await stopNativeSensorStream();
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : "Could not stop the native sensor stream.");
+  }
+  if (errors.length) throw new Error(errors.join(" "));
+}
+
 export function LocationProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const alwaysSharePreferenceKey = `dreamline.location.alwaysShare.${user?.id ?? "unknown"}`;
-  const [coords, setCoords] = useState<Coordinates | null>(null);
+  const [coords, setCoords] = useState<LocationFix | null>(null);
   const [clock, setClock] = useState(Date.now());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [permission, setPermission] = useState<LocationPermission>("unknown");
   const [trackingState, setTrackingState] = useState<LocationValue["trackingState"]>("off");
-  const [alwaysShareLocation, setAlwaysShareLocation] = useState(() => {
-    try { return localStorage.getItem(alwaysSharePreferenceKey) === "true"; }
-    catch { return false; }
-  });
+  const [trackingMode, setTrackingMode] = useState<LocationValue["trackingMode"]>("foreground");
+  const [trackingNotice, setTrackingNotice] = useState<string | null>(null);
+  const [alwaysShareLocation, setAlwaysShareLocation] = useState(false);
+  const [alwaysSharePreferenceLoadedFor, setAlwaysSharePreferenceLoadedFor] = useState<string | null>(null);
+  const motionTelemetryPreferenceKey = `dreamline.motion.shareTelemetry.${user?.id ?? "unknown"}`;
+  const [shareMotionTelemetry, setShareMotionTelemetry] = useState(false);
   const [history, setHistory] = useState<LocationHistoryEntry[]>([]);
   const [movement, setMovement] = useState<MovementState>("uncertain");
   const [distanceTravelledMeters, setDistanceTravelledMeters] = useState(0);
   const watchId = useRef<number | null>(null);
+  const nativeWatchId = useRef<string | null>(null);
+  const nativeBackgroundWatchId = useRef<string | null>(null);
   const latestRef = useRef<LocationHistoryEntry | null>(null);
   const historyRef = useRef<LocationHistoryEntry[]>([]);
   const trackingStateRef = useRef<LocationValue["trackingState"]>("off");
   const trackingRequestedRef = useRef(false);
+  const nativeTrackingGeneration = useRef(0);
+  const activeLocationPreferenceKey = useRef(alwaysSharePreferenceKey);
   const alwaysShareLocationRef = useRef(alwaysShareLocation);
   const requestGeneration = useRef(0);
   const distanceRef = useRef(0);
   const motionService = useRef(new DeviceMotionService());
   const motionGeneration = useRef(0);
+  const nativeSensorListener = useRef<{ remove: () => Promise<void> } | null>(null);
+  const nativeMotionAvailabilityTimer = useRef<number | null>(null);
+  const motionStateRef = useRef<LocationValue["motionState"]>("off");
+  const motionRequestedRef = useRef(false);
+  const motionStartedByTrackingRef = useRef(false);
+  const stopMotionMonitoringRef = useRef<() => void>(() => {});
+  const latestNativeAcceleration = useRef<{ x: number; y: number; z: number } | null>(null);
+  const nativeMovementSamples = useRef<number[]>([]);
   const [motionState, setMotionState] = useState<LocationValue["motionState"]>("off");
+  const [motionSupported, setMotionSupported] = useState<boolean | null>(null);
+  const deviceFormFactor = useMemo(detectDeviceFormFactor, []);
   const [motionSignal, setMotionSignal] = useState<DeviceMotionSignal>("uncertain");
   const [sensorReading, setSensorReading] = useState<DeviceSensorReading | null>(null);
   const [motionError, setMotionError] = useState<string | null>(null);
@@ -127,87 +228,343 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const [wakeLockError, setWakeLockError] = useState<string | null>(null);
   const wakeLockDesired = useRef(false);
   const wakeLock = useRef<WakeLockSentinel | null>(null);
+  const wakeLockRetry = useRef<(() => Promise<void>) | null>(null);
+  const updateMotionState = useCallback((state: LocationValue["motionState"]) => {
+    motionStateRef.current = state;
+    setMotionState(state);
+  }, []);
 
   const isCurrent = coords ? isLocationFresh(coords.timestamp, clock) : false;
 
+  useEffect(() => {
+    try {
+      const enabled = localStorage.getItem(alwaysSharePreferenceKey) === "true";
+      alwaysShareLocationRef.current = enabled;
+      setAlwaysShareLocation(enabled);
+      setAlwaysSharePreferenceLoadedFor(alwaysSharePreferenceKey);
+    } catch {
+      alwaysShareLocationRef.current = false;
+      setAlwaysShareLocation(false);
+      setAlwaysSharePreferenceLoadedFor(alwaysSharePreferenceKey);
+    }
+  }, [alwaysSharePreferenceKey]);
+
+  useEffect(() => {
+    try {
+      setShareMotionTelemetry(localStorage.getItem(motionTelemetryPreferenceKey) === "true");
+    } catch {
+      setShareMotionTelemetry(false);
+    }
+  }, [motionTelemetryPreferenceKey]);
+
+  const setMotionTelemetryConsent = useCallback((enabled: boolean) => {
+    setShareMotionTelemetry(enabled);
+    try {
+      if (enabled) localStorage.setItem(motionTelemetryPreferenceKey, "true");
+      else localStorage.removeItem(motionTelemetryPreferenceKey);
+    } catch {
+      setShareMotionTelemetry(false);
+      setError("Motion sharing was turned off because its preference could not be saved.");
+    }
+  }, [motionTelemetryPreferenceKey]);
+
+  const stopMotionStartedByTracking = useCallback(() => {
+    if (!motionStartedByTrackingRef.current) return;
+    motionStartedByTrackingRef.current = false;
+    stopMotionMonitoringRef.current();
+  }, []);
+
   const stopTracking = useCallback(() => {
     trackingRequestedRef.current = false;
+    stopMotionStartedByTracking();
+    const generation = ++nativeTrackingGeneration.current;
     clearWatch(watchId);
+    void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
+      if (generation === nativeTrackingGeneration.current) {
+        setError(`Could not confirm native location tracking stopped: ${error instanceof Error ? error.message : "native watcher cleanup failed"}`);
+      }
+    });
     trackingStateRef.current = "off";
     setTrackingState("off");
+    setTrackingMode("foreground");
+    setTrackingNotice(null);
     if (alwaysShareLocationRef.current) {
       alwaysShareLocationRef.current = false;
       setAlwaysShareLocation(false);
       try { localStorage.removeItem(alwaysSharePreferenceKey); }
       catch { setError("Automatic location sharing stopped, but its saved preference could not be cleared."); }
     }
-  }, [alwaysSharePreferenceKey]);
+  }, [alwaysSharePreferenceKey, stopMotionStartedByTracking]);
 
   const pauseTracking = useCallback(() => {
     trackingRequestedRef.current = false;
+    stopMotionStartedByTracking();
+    const generation = ++nativeTrackingGeneration.current;
     clearWatch(watchId);
+    void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
+      if (generation === nativeTrackingGeneration.current) {
+        setError(`Could not confirm native location tracking paused: ${error instanceof Error ? error.message : "native watcher cleanup failed"}`);
+      }
+    });
     trackingStateRef.current = "paused";
     setTrackingState("paused");
+    setTrackingMode("foreground");
+    setTrackingNotice(null);
     if (alwaysShareLocationRef.current) {
       alwaysShareLocationRef.current = false;
       setAlwaysShareLocation(false);
       try { localStorage.removeItem(alwaysSharePreferenceKey); }
       catch { setError("Location tracking paused, but its saved preference could not be cleared."); }
     }
-  }, [alwaysSharePreferenceKey]);
+  }, [alwaysSharePreferenceKey, stopMotionStartedByTracking]);
 
   const disableAlwaysShareLocation = useCallback(() => {
     alwaysShareLocationRef.current = false;
     trackingRequestedRef.current = false;
+    stopMotionStartedByTracking();
+    const generation = ++nativeTrackingGeneration.current;
     clearWatch(watchId);
+    void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
+      if (generation === nativeTrackingGeneration.current) {
+        setError(`Could not confirm native location tracking stopped: ${error instanceof Error ? error.message : "native watcher cleanup failed"}`);
+      }
+    });
     trackingStateRef.current = "off";
     setTrackingState("off");
+    setTrackingMode("foreground");
+    setTrackingNotice(null);
     setAlwaysShareLocation(false);
     try { localStorage.removeItem(alwaysSharePreferenceKey); }
     catch { setError("Automatic location sharing stopped, but its saved preference could not be cleared."); }
-  }, [alwaysSharePreferenceKey]);
+  }, [alwaysSharePreferenceKey, stopMotionStartedByTracking]);
+
+  const stopNativeSensors = useCallback(() => {
+    if (nativeMotionAvailabilityTimer.current !== null) {
+      window.clearTimeout(nativeMotionAvailabilityTimer.current);
+      nativeMotionAvailabilityTimer.current = null;
+    }
+    const listener = nativeSensorListener.current;
+    nativeSensorListener.current = null;
+    void releaseNativeSensors(listener).catch((error: unknown) => {
+      setMotionError(`Could not fully stop native motion sensing: ${error instanceof Error ? error.message : "sensor cleanup failed"}`);
+    });
+  }, []);
 
   const stopMotionMonitoring = useCallback(() => {
     motionGeneration.current++;
+    motionRequestedRef.current = false;
+    motionStartedByTrackingRef.current = false;
     motionService.current.stop();
-    setMotionState("off");
+    stopNativeSensors();
+    updateMotionState("off");
+    setMotionSupported(null);
     setMotionSignal("uncertain");
     setSensorReading(null);
     setMotionError(null);
-  }, []);
+  }, [stopNativeSensors, updateMotionState]);
 
   const pauseMotionMonitoring = useCallback(() => {
-    if (motionState === "active" || motionState === "starting") {
+    if (motionStateRef.current === "active" || motionStateRef.current === "starting") {
       motionGeneration.current++;
       motionService.current.stop();
-      setMotionState("paused");
+      stopNativeSensors();
+      updateMotionState("paused");
+      setMotionSupported(null);
       setMotionSignal("uncertain");
       setSensorReading(null);
     }
-  }, [motionState]);
+  }, [stopNativeSensors, updateMotionState]);
 
   const startMotionMonitoring = useCallback(async () => {
     if (document.visibilityState === "hidden") {
       setMotionError("Motion sensing can start only while this tab is visible.");
       return;
     }
+    if (motionStateRef.current === "active" || motionStateRef.current === "starting") return;
+    motionRequestedRef.current = true;
     const generation = ++motionGeneration.current;
     setMotionError(null);
+    setMotionSupported(null);
+    latestNativeAcceleration.current = null;
+    nativeMovementSamples.current = [];
     setMotionSignal("uncertain");
-    setMotionState("starting");
+    updateMotionState("starting");
     try {
+      if (isNativeSensorsAvailable()) {
+        let nativeStartError: unknown = null;
+        nativeMotionAvailabilityTimer.current = window.setTimeout(() => {
+          nativeMotionAvailabilityTimer.current = null;
+          if (generation === motionGeneration.current) setMotionSupported(false);
+        }, 5000);
+        try {
+          const listener = await startNativeSensorStream((sample: NativeSensorSample) => {
+            if (generation !== motionGeneration.current) return;
+            const acceleration = [
+              sample.accelerationX,
+              sample.accelerationY,
+              sample.accelerationZ
+            ].every((value) => typeof value === "number")
+              ? {
+                  x: sample.accelerationX as number,
+                  y: sample.accelerationY as number,
+                  z: sample.accelerationZ as number
+                }
+              : null;
+            if (acceleration) {
+              setMotionSupported(true);
+              if (nativeMotionAvailabilityTimer.current !== null) {
+                window.clearTimeout(nativeMotionAvailabilityTimer.current);
+                nativeMotionAvailabilityTimer.current = null;
+              }
+            }
+            const previous = latestNativeAcceleration.current;
+            const movementMagnitude = acceleration && previous
+              ? Math.hypot(
+                  acceleration.x - previous.x,
+                  acceleration.y - previous.y,
+                  acceleration.z - previous.z
+                )
+              : null;
+            latestNativeAcceleration.current = acceleration;
+            if (!acceleration) nativeMovementSamples.current = [];
+            if (movementMagnitude !== null) {
+              nativeMovementSamples.current = [...nativeMovementSamples.current, movementMagnitude].slice(-12);
+            }
+            const samples = nativeMovementSamples.current;
+            const mean = samples.length ? samples.reduce((sum, value) => sum + value, 0) / samples.length : 0;
+            const movementVariance = samples.length
+              ? samples.reduce((sum, value) => sum + (value - mean) ** 2, 0) / samples.length
+              : null;
+            const isMotion = movementMagnitude !== null && movementMagnitude >= 0.8;
+            setMotionSignal(movementMagnitude === null ? "uncertain" : isMotion ? "motion_detected" : "no_significant_motion");
+            setSensorReading({
+              capturedAt: sample.capturedAt,
+              motionSignal: movementMagnitude === null ? "uncertain" : isMotion ? "motion_detected" : "no_significant_motion",
+              orientation: sample.orientation,
+              ...(movementMagnitude !== null ? { movementMagnitude } : {}),
+              ...(movementVariance !== null ? { movementVariance } : {}),
+              ...(sample.headingDegrees !== null
+                ? {
+                    headingDegrees: sample.headingDegrees,
+                    compassDirection: (["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const)[
+                      Math.round(sample.headingDegrees / 45) % 8
+                    ]
+                  }
+                : {})
+            });
+          });
+          if (generation !== motionGeneration.current) {
+            if (nativeMotionAvailabilityTimer.current !== null) {
+              window.clearTimeout(nativeMotionAvailabilityTimer.current);
+              nativeMotionAvailabilityTimer.current = null;
+            }
+            await releaseNativeSensors(listener);
+            return;
+          }
+          nativeSensorListener.current = listener;
+          if (generation === motionGeneration.current) updateMotionState("active");
+          return;
+        } catch (error) {
+          nativeStartError = error;
+          if (nativeMotionAvailabilityTimer.current !== null) {
+            window.clearTimeout(nativeMotionAvailabilityTimer.current);
+            nativeMotionAvailabilityTimer.current = null;
+          }
+          nativeSensorListener.current = null;
+        }
+        try {
+          await motionService.current.start((signal) => {
+            if (generation === motionGeneration.current) setMotionSignal(signal);
+          }, (reading) => {
+            if (generation === motionGeneration.current) setSensorReading(reading);
+          }, (supported) => {
+            if (generation === motionGeneration.current) setMotionSupported(supported);
+          });
+          if (generation === motionGeneration.current) updateMotionState("active");
+          else motionService.current.stop();
+          return;
+        } catch (error) {
+          const fallbackMessage = nativeStartError instanceof Error
+            ? ` Native sensor startup also failed: ${nativeStartError.message}`
+            : "";
+          throw new Error(`${error instanceof Error ? error.message : "Could not start browser motion sensing."}${fallbackMessage}`);
+        }
+      }
       await motionService.current.start((signal) => {
         if (generation === motionGeneration.current) setMotionSignal(signal);
       }, (reading) => {
         if (generation === motionGeneration.current) setSensorReading(reading);
+      }, (supported) => {
+        if (generation === motionGeneration.current) setMotionSupported(supported);
       });
-      if (generation === motionGeneration.current) setMotionState("active");
+      if (generation === motionGeneration.current) updateMotionState("active");
       else motionService.current.stop();
     } catch (error) {
       if (generation !== motionGeneration.current) return;
-      setMotionState("unavailable");
+      motionRequestedRef.current = false;
+      motionStartedByTrackingRef.current = false;
+      updateMotionState("unavailable");
       setMotionError(error instanceof Error ? error.message : "Could not start motion sensing.");
     }
+  }, [updateMotionState]);
+
+  stopMotionMonitoringRef.current = stopMotionMonitoring;
+
+  useEffect(() => {
+    if (activeLocationPreferenceKey.current === alwaysSharePreferenceKey) return;
+    activeLocationPreferenceKey.current = alwaysSharePreferenceKey;
+    requestGeneration.current++;
+    setLoading(false);
+    trackingRequestedRef.current = false;
+    nativeTrackingGeneration.current++;
+    clearWatch(watchId);
+    void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
+      console.error("Could not stop the previous user's location watchers.", error);
+    });
+    trackingStateRef.current = "off";
+    alwaysShareLocationRef.current = false;
+    setTrackingState("off");
+    setTrackingMode("foreground");
+    setTrackingNotice(null);
+    try {
+      const enabled = localStorage.getItem(alwaysSharePreferenceKey) === "true";
+      alwaysShareLocationRef.current = enabled;
+      setAlwaysShareLocation(enabled);
+      setAlwaysSharePreferenceLoadedFor(alwaysSharePreferenceKey);
+    } catch {
+      alwaysShareLocationRef.current = false;
+      setAlwaysShareLocation(false);
+      setAlwaysSharePreferenceLoadedFor(alwaysSharePreferenceKey);
+    }
+    setCoords(null);
+    setPermission("unknown");
+    setError(null);
+    latestRef.current = null;
+    historyRef.current = [];
+    distanceRef.current = 0;
+    setHistory([]);
+    setMovement("uncertain");
+    setDistanceTravelledMeters(0);
+    stopMotionMonitoring();
+  }, [alwaysSharePreferenceKey, stopMotionMonitoring]);
+
+  const attachWakeLock = useCallback((sentinel: WakeLockSentinel) => {
+    wakeLock.current = sentinel;
+    setWakeLockActive(true);
+    sentinel.addEventListener("release", () => {
+      if (wakeLock.current !== sentinel) return;
+      wakeLock.current = null;
+      setWakeLockActive(false);
+      if (wakeLockDesired.current && document.visibilityState === "visible") {
+        window.setTimeout(() => {
+          if (wakeLockDesired.current && !wakeLock.current) {
+            void wakeLockRetry.current?.().catch((error: unknown) => {
+              setWakeLockError(error instanceof Error ? error.message : "Could not reacquire the screen wake lock.");
+            });
+          }
+        }, 500);
+      }
+    }, { once: true });
   }, []);
 
   const acquireWakeLock = useCallback(async () => {
@@ -217,31 +574,20 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     if (!window.isSecureContext) {
       throw new Error("Screen wake lock requires HTTPS or localhost.");
     }
+    if (!wakeLockDesired.current || document.visibilityState !== "visible") return;
     const sentinel = await navigator.wakeLock.request("screen");
-    wakeLock.current = sentinel;
-    setWakeLockActive(true);
-    sentinel.addEventListener("release", () => {
-      if (wakeLock.current === sentinel) {
-        wakeLock.current = null;
-        setWakeLockActive(false);
-      }
-    }, { once: true });
-  }, []);
-
-  const toggleScreenWakeLock = useCallback(async () => {
-    setWakeLockError(null);
-    if (wakeLockDesired.current) {
-      wakeLockDesired.current = false;
-      setWakeLockEnabled(false);
-      await wakeLock.current?.release();
-      wakeLock.current = null;
-      setWakeLockActive(false);
+    if (!wakeLockDesired.current || document.visibilityState !== "visible") {
+      await sentinel.release();
       return;
     }
-    wakeLockDesired.current = true;
-    setWakeLockEnabled(true);
+    attachWakeLock(sentinel);
+  }, [attachWakeLock]);
+
+  const retryWakeLock = useCallback(async () => {
+    if (!wakeLockDesired.current || document.visibilityState !== "visible" || wakeLock.current) return;
     try {
       await acquireWakeLock();
+      setWakeLockError(null);
     } catch (error) {
       wakeLockDesired.current = false;
       setWakeLockEnabled(false);
@@ -249,20 +595,44 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     }
   }, [acquireWakeLock]);
 
+  useEffect(() => {
+    wakeLockRetry.current = retryWakeLock;
+    return () => { wakeLockRetry.current = null; };
+  }, [retryWakeLock]);
+
+  const toggleScreenWakeLock = useCallback(async () => {
+    setWakeLockError(null);
+    if (wakeLockDesired.current) {
+      wakeLockDesired.current = false;
+      setWakeLockEnabled(false);
+      try {
+        await wakeLock.current?.release();
+      } catch (error) {
+        setWakeLockError(error instanceof Error ? error.message : "Could not release the screen wake lock.");
+      }
+      wakeLock.current = null;
+      setWakeLockActive(false);
+      return;
+    }
+    wakeLockDesired.current = true;
+    setWakeLockEnabled(true);
+    await retryWakeLock();
+  }, [retryWakeLock]);
+
   const activityEstimate = useMemo<ActivityEstimate>(() => {
-    if (motionState !== "active" || !sensorReading) return "UNKNOWN";
-    const speed = coords && isLocationFresh(coords.timestamp) && coords.accuracy <= 100
+    const speed = coords && isLocationFresh(coords.timestamp, clock) && coords.accuracy <= 100
       ? coords.speed
       : undefined;
-    if (speed !== undefined && speed >= 7) return "IN_VEHICLE";
-    if (speed !== undefined && speed >= 2.5) return "RUNNING";
-    if (speed !== undefined && speed >= 0.5) return "WALKING";
-    if (sensorReading.motionSignal === "motion_detected") return "HANDLING_OR_TILTING";
-    if (speed !== undefined && sensorReading.motionSignal === "no_significant_motion") return "STATIONARY";
-    return "UNKNOWN";
-  }, [coords, motionState, sensorReading]);
+    const speedKmh = speed === undefined ? undefined : speed * 3.6;
+    const activeReading = motionSupported === true && motionState === "active" ? sensorReading : null;
+    return estimateActivity(speedKmh, activeReading, clock);
+  }, [clock, coords, motionState, motionSupported, sensorReading]);
 
-  const recordPosition = useCallback((position: GeolocationPosition, saveHistory: boolean) => {
+  const recordPosition = useCallback((
+    position: GeolocationPosition,
+    saveHistory: boolean,
+    source: LocationHistoryEntry["source"] = "browser_geolocation"
+  ): LocationFix | null => {
     const point = position.coords;
     if (
       !Number.isFinite(point.latitude) || point.latitude < -90 || point.latitude > 90 ||
@@ -274,7 +644,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       return null;
     }
 
-    const next: Coordinates = {
+    const positionFix: Coordinates = {
       latitude: point.latitude,
       longitude: point.longitude,
       accuracy: Math.max(1, point.accuracy),
@@ -283,33 +653,52 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       ...(point.heading !== null && Number.isFinite(point.heading) ? { heading: point.heading } : {}),
       ...(point.speed !== null && Number.isFinite(point.speed) && point.speed >= 0 ? { speed: point.speed } : {})
     };
-    const fresh = isLocationFresh(next.timestamp);
+    const fresh = isLocationFresh(positionFix.timestamp);
     let movementState: MovementState = "uncertain";
+    let movementSource: LocationMovementSource = "unknown";
     let segmentDistance: number | undefined;
+    let deltaMovement: MovementState | null = null;
     const previous = latestRef.current;
-    if (previous && fresh && next.accuracy <= 100 && previous.accuracy <= 100) {
-      const elapsedMs = Date.parse(next.timestamp) - Date.parse(previous.timestamp);
+    if (previous && fresh && positionFix.accuracy <= 100 && previous.accuracy <= 100) {
+      const elapsedMs = Date.parse(positionFix.timestamp) - Date.parse(previous.timestamp);
       if (elapsedMs > 0 && elapsedMs <= MAX_MOVEMENT_GAP_MS) {
-        const distance = distanceBetween(previous, next);
-        const noiseThreshold = Math.max(12, (previous.accuracy + next.accuracy) / 2);
+        const distance = distanceBetween(previous, positionFix);
+        const noiseThreshold = Math.max(12, (previous.accuracy + positionFix.accuracy) / 2);
         if (distance > noiseThreshold) {
-          movementState = "moving";
           segmentDistance = distance;
-        } else {
-          movementState = "stationary";
+        }
+        if (elapsedMs <= MAX_MOVEMENT_FIX_GAP_MS) {
+          deltaMovement = distance > noiseThreshold ? "moving" : "stationary";
         }
       }
     }
-    if (movementState === "uncertain" && next.speed !== undefined && next.accuracy <= 100) {
-      movementState = next.speed >= 0.5 ? "moving" : "stationary";
+    const speed = positionFix.speed;
+    const speedIsReliable = fresh &&
+      positionFix.accuracy <= 100 &&
+      typeof speed === "number" &&
+      Number.isFinite(speed) &&
+      speed <= 1000 / 3.6;
+    if (deltaMovement === "moving") {
+      movementState = "moving";
+      movementSource = "location_delta";
+    } else if (speedIsReliable && typeof speed === "number" && speed >= 0.5) {
+      movementState = "moving";
+      movementSource = "location_speed";
+    } else if (deltaMovement === "stationary") {
+      movementState = "stationary";
+      movementSource = "location_delta";
+    } else if (speedIsReliable && typeof speed === "number" && speed <= 0.2) {
+      movementState = "stationary";
+      movementSource = "location_speed";
     }
+    const next: LocationFix = { ...positionFix, movementState, movementSource };
     setCoords(next);
     setError(fresh ? null : "The device returned an old location reading. It is shown as last known, not current.");
     setPermission("granted");
     setMovement(movementState);
     latestRef.current = {
       ...next,
-      source: "browser_geolocation",
+      source,
       movement: movementState,
       confidence: confidenceFor(next.accuracy),
       ...(segmentDistance !== undefined ? { distanceFromPreviousMeters: segmentDistance } : {})
@@ -328,7 +717,52 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     return fresh ? next : null;
   }, []);
 
-  const request = useCallback(() => new Promise<Coordinates | null>((resolve) => {
+  const startMotionForLocationTracking = useCallback(() => {
+    if (motionStateRef.current === "active" || motionStateRef.current === "starting") return;
+    motionStartedByTrackingRef.current = true;
+    void startMotionMonitoring();
+  }, [startMotionMonitoring]);
+
+  const request = useCallback(() => new Promise<LocationFix | null>((resolve) => {
+    if (isNativeApp()) {
+      setLoading(true);
+      setError(null);
+      const generation = ++requestGeneration.current;
+      void requestNativeLocationPermission()
+        .then((nativePermission) => {
+          setPermission(nativePermission);
+          if (nativePermission !== "granted") {
+            throw new Error("Location permission was not granted. Allow location access in Android or iOS settings.");
+          }
+          return getNativeCurrentPosition();
+        })
+        .then((position) => {
+          if (generation !== requestGeneration.current) { resolve(null); return; }
+          const point = position.coords;
+          const browserPosition = {
+            coords: {
+              latitude: point.latitude,
+              longitude: point.longitude,
+              accuracy: point.accuracy,
+              altitude: point.altitude,
+              heading: point.heading,
+              speed: point.speed,
+              altitudeAccuracy: point.altitudeAccuracy
+            },
+            timestamp: position.timestamp
+          } as GeolocationPosition;
+          const next = recordPosition(browserPosition, false);
+          setLoading(false);
+          resolve(next);
+        })
+        .catch((error) => {
+          if (generation !== requestGeneration.current) { resolve(null); return; }
+          setError(error instanceof Error ? error.message : "Could not get your native location.");
+          setLoading(false);
+          resolve(null);
+        });
+      return;
+    }
     if (!("geolocation" in navigator)) {
       setError("This browser does not support location sharing.");
       resolve(null);
@@ -356,6 +790,154 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   }), [recordPosition]);
 
   const startTracking = useCallback(() => {
+    if (isNativeApp()) {
+      if (trackingRequestedRef.current && (
+        trackingStateRef.current === "starting" || trackingStateRef.current === "active"
+      )) return;
+      if (trackingStateRef.current === "off") {
+        latestRef.current = null;
+        distanceRef.current = 0;
+        setDistanceTravelledMeters(0);
+      }
+      startMotionForLocationTracking();
+      const generation = ++nativeTrackingGeneration.current;
+      trackingRequestedRef.current = true;
+      trackingStateRef.current = "starting";
+      setTrackingState("starting");
+      setTrackingMode("foreground");
+      setTrackingNotice(null);
+      setError(null);
+      void (async () => {
+        let foregroundFallbackStarted = false;
+        const isCurrentGeneration = () =>
+          generation === nativeTrackingGeneration.current && trackingRequestedRef.current;
+        const asGeolocationPosition = (
+          point: {
+            latitude: number;
+            longitude: number;
+            accuracy: number;
+            altitude: number | null;
+            heading?: number | null;
+            bearing?: number | null;
+            speed: number | null;
+            altitudeAccuracy?: number | null;
+          },
+          timestamp: number
+        ): GeolocationPosition => ({
+          coords: {
+            latitude: point.latitude,
+            longitude: point.longitude,
+            accuracy: point.accuracy,
+            altitude: point.altitude,
+            heading: point.heading ?? point.bearing ?? null,
+            speed: point.speed,
+            altitudeAccuracy: point.altitudeAccuracy ?? null
+          },
+          timestamp
+        } as GeolocationPosition);
+        const onBackgroundPosition = (position: BackgroundLocation) => {
+          if (!isCurrentGeneration()) return;
+          recordPosition(asGeolocationPosition(position, position.time ?? Date.now()), true, "native_background_geolocation");
+        };
+        const onForegroundPosition = (position: NativePosition) => {
+          if (!isCurrentGeneration()) return;
+          recordPosition(asGeolocationPosition(position.coords, position.timestamp), true, "native_geolocation");
+        };
+        const startForegroundFallback = async (reason: string) => {
+          if (foregroundFallbackStarted || !isCurrentGeneration()) return;
+          foregroundFallbackStarted = true;
+          setTrackingNotice(reason);
+          try {
+            if (nativeBackgroundWatchId.current) {
+              const backgroundId = nativeBackgroundWatchId.current;
+              await stopNativeBackgroundLocation(backgroundId);
+              if (nativeBackgroundWatchId.current === backgroundId) nativeBackgroundWatchId.current = null;
+            }
+            if (!isCurrentGeneration()) return;
+            const id = await watchNativePosition(onForegroundPosition, (error) => {
+              if (isCurrentGeneration()) setError(`Native foreground location update failed: ${error.message}`);
+            });
+            if (!isCurrentGeneration()) {
+              await clearNativeWatch(id);
+              return;
+            }
+            nativeWatchId.current = id;
+            trackingStateRef.current = "active";
+            setTrackingState("active");
+            setTrackingMode("foreground");
+            setTrackingNotice(`${reason} Tracking continues only while the app is in the foreground.`);
+          } catch (error) {
+            if (!isCurrentGeneration()) return;
+            stopTracking();
+            trackingRequestedRef.current = false;
+            trackingStateRef.current = "off";
+            setTrackingState("off");
+            setTrackingMode("foreground");
+            setTrackingNotice(null);
+            stopMotionStartedByTracking();
+            setError(error instanceof Error ? error.message : "Could not start native foreground location tracking.");
+          }
+        };
+
+        try {
+          await clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId);
+          const nativePermission = await requestNativeLocationPermission();
+          setPermission(nativePermission);
+          if (nativePermission !== "granted") {
+            throw new Error("Location permission was not granted. Allow location access in Android or iOS settings.");
+          }
+          if (!isCurrentGeneration()) return;
+
+          let notificationsAllowed = false;
+          try {
+            notificationsAllowed = await requestNativeBackgroundNotificationPermission();
+          } catch (error) {
+            if (!isCurrentGeneration()) return;
+            await startForegroundFallback(
+              `Background notification permission could not be checked: ${error instanceof Error ? error.message : "permission check failed."}`
+            );
+            return;
+          }
+          if (!isCurrentGeneration()) return;
+          if (!notificationsAllowed) {
+            await startForegroundFallback("Background tracking needs notification permission on this Android version.");
+            return;
+          }
+
+          try {
+            const id = await startNativeBackgroundLocation(
+              onBackgroundPosition,
+              (error) => { void startForegroundFallback(`Background location failed: ${error.message}`); }
+            );
+            if (!isCurrentGeneration() || foregroundFallbackStarted) {
+              await stopNativeBackgroundLocation(id);
+              return;
+            }
+            nativeBackgroundWatchId.current = id;
+            trackingStateRef.current = "active";
+            setTrackingState("active");
+            setTrackingMode("background");
+            setTrackingNotice(null);
+          } catch (error) {
+            if (!isCurrentGeneration()) return;
+            await startForegroundFallback(
+              `Background location is unavailable: ${error instanceof Error ? error.message : "permission or platform support is unavailable."}`
+            );
+          }
+        } catch (error) {
+          if (!isCurrentGeneration()) return;
+          stopTracking();
+          trackingRequestedRef.current = false;
+          trackingStateRef.current = "off";
+          setTrackingState("off");
+          setTrackingMode("foreground");
+          setTrackingNotice(null);
+          stopMotionStartedByTracking();
+          setError(error instanceof Error ? error.message : "Could not start native location tracking.");
+        }
+      })();
+      return;
+    }
     if (!("geolocation" in navigator)) {
       setError("This browser does not support location tracking.");
       return;
@@ -370,10 +952,13 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       distanceRef.current = 0;
       setDistanceTravelledMeters(0);
     }
+    startMotionForLocationTracking();
     clearWatch(watchId);
     setError(null);
     trackingStateRef.current = "active";
     setTrackingState("active");
+    setTrackingMode("foreground");
+    setTrackingNotice(null);
     try {
       watchId.current = navigator.geolocation.watchPosition(
         (position) => { recordPosition(position, true); },
@@ -390,7 +975,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       stopTracking();
       setError(watchError instanceof Error ? watchError.message : "Could not start location tracking.");
     }
-  }, [recordPosition, stopTracking]);
+  }, [recordPosition, startMotionForLocationTracking, stopMotionStartedByTracking, stopTracking]);
 
   const enableAlwaysShareLocation = useCallback(() => {
     alwaysShareLocationRef.current = true;
@@ -424,6 +1009,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!coords || !isLocationFresh(coords.timestamp, clock)) setMovement("uncertain");
+  }, [coords, clock]);
+
+  useEffect(() => {
+    if (isNativeApp()) return;
     if (!navigator.permissions?.query) return;
     let active = true;
     let status: PermissionStatus | undefined;
@@ -447,37 +1037,81 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   }, [stopTracking]);
 
   useEffect(() => {
+    if (!isNativeApp()) return;
+    let active = true;
+    void checkNativeLocationPermission().then((status) => {
+      if (!active) return;
+      setPermission(status);
+      if (status === "denied") stopTracking();
+    }).catch((error: unknown) => {
+      if (active) setError(`Could not check native location permission: ${error instanceof Error ? error.message : "permission check failed."}`);
+    });
+    return () => { active = false; };
+  }, [stopTracking]);
+
+  useEffect(() => {
     const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && isNativeApp()) {
+        void checkNativeLocationPermission().then((status) => {
+          setPermission(status);
+          if (status === "denied") stopTracking();
+        }).catch((error: unknown) => {
+          setError(`Could not refresh native location permission: ${error instanceof Error ? error.message : "permission check failed."}`);
+        });
+      }
       if (document.visibilityState === "hidden") {
-        if (trackingStateRef.current === "active") {
+        if (!isNativeApp() && trackingStateRef.current === "active") {
           clearWatch(watchId);
           trackingStateRef.current = "paused";
           setTrackingState("paused");
         }
         pauseMotionMonitoring();
       } else {
-        if (trackingRequestedRef.current && trackingStateRef.current !== "active") startTracking();
-        if (wakeLockDesired.current && !wakeLock.current) void acquireWakeLock().catch((error) => {
-          setWakeLockError(error instanceof Error ? error.message : "Could not keep the screen awake.");
-        });
+        if (
+          trackingRequestedRef.current &&
+          trackingStateRef.current !== "active" &&
+          trackingStateRef.current !== "starting"
+        ) startTracking();
+        if (motionRequestedRef.current && motionStateRef.current === "paused") {
+          void startMotionMonitoring();
+        }
+        if (wakeLockDesired.current && !wakeLock.current) void retryWakeLock();
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, [pauseMotionMonitoring, startTracking]);
+  }, [pauseMotionMonitoring, retryWakeLock, startMotionMonitoring, startTracking, stopTracking]);
 
   useEffect(() => {
+    if (alwaysSharePreferenceLoadedFor !== alwaysSharePreferenceKey) return;
     alwaysShareLocationRef.current = alwaysShareLocation;
-    if (alwaysShareLocation && document.visibilityState === "visible" && trackingStateRef.current !== "active") {
+    if (
+      alwaysShareLocation &&
+      document.visibilityState === "visible" &&
+      trackingStateRef.current !== "active" &&
+      trackingStateRef.current !== "starting"
+    ) {
       startTracking();
     }
-  }, [alwaysShareLocation, startTracking]);
+  }, [alwaysShareLocation, alwaysSharePreferenceLoadedFor, alwaysSharePreferenceKey, startTracking]);
 
   useEffect(() => () => {
+    nativeTrackingGeneration.current++;
+    trackingRequestedRef.current = false;
     clearWatch(watchId);
+    void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
+      console.error("Could not confirm native location tracking stopped during cleanup.", error);
+    });
     motionGeneration.current++;
     motionService.current.stop();
-    void wakeLock.current?.release();
+    const listener = nativeSensorListener.current;
+    nativeSensorListener.current = null;
+    void releaseNativeSensors(listener).catch((error: unknown) => {
+      console.error("Could not fully stop native motion sensing during cleanup.", error);
+    });
+    void wakeLock.current?.release().catch((error: unknown) => {
+      console.error("Could not release screen wake lock during cleanup.", error);
+    });
   }, []);
 
   const value = useMemo(() => ({
@@ -487,11 +1121,17 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     error,
     permission,
     trackingState,
+    trackingMode,
+    trackingNotice,
     alwaysShareLocation,
+    shareMotionTelemetry,
+    setShareMotionTelemetry: setMotionTelemetryConsent,
     history,
     movement,
     distanceTravelledMeters,
     motionState,
+    motionSupported,
+    deviceFormFactor,
     motionSignal,
     sensorReading,
     activityEstimate,
@@ -511,8 +1151,9 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     clearHistory,
     clear
   }), [
-    coords, isCurrent, loading, error, permission, trackingState, alwaysShareLocation, history, movement,
-    distanceTravelledMeters, motionState, motionSignal, motionError, request, startTracking,
+    coords, isCurrent, loading, error, permission, trackingState, trackingMode, trackingNotice,
+    alwaysShareLocation, shareMotionTelemetry, setMotionTelemetryConsent, history, movement,
+    distanceTravelledMeters, motionState, motionSupported, deviceFormFactor, motionSignal, motionError, request, startTracking,
     pauseTracking, stopTracking, enableAlwaysShareLocation, disableAlwaysShareLocation,
     startMotionMonitoring, stopMotionMonitoring, sensorReading, activityEstimate,
     wakeLockEnabled, wakeLockActive, wakeLockError, toggleScreenWakeLock, clearHistory, clear

@@ -242,7 +242,10 @@ export default function Settings() {
               </Row>
               <Row title="Speech recognition processing" hint={prefs.recognitionMode === "local" ? "Requires a supported browser and an installed on-device language pack; no remote fallback is used." : "Browser speech services may send audio to the browser vendor for recognition."}>
                 <select className="select sm" aria-label="Speech recognition processing" value={prefs.recognitionMode}
-                  onChange={(event) => set({ recognitionMode: event.target.value === "local" ? "local" : "browser" })}>
+                  onChange={(event) => {
+                    const recognitionMode = event.target.value === "local" ? "local" : "browser";
+                    set(recognitionMode === "local" ? { recognitionMode } : { recognitionMode, localContinuousVoice: false });
+                  }}>
                   <option value="browser">Browser service</option>
                   <option value="local">On-device only</option>
                 </select>
@@ -261,11 +264,12 @@ export default function Settings() {
                 ) : localSpeechAvailability === "available" ? <span className="small">Ready</span> : <span className="small muted">{localSpeechAvailability}</span>}
               </Row>
               <Row title="Send dictated speech automatically" hint="Off by default. When enabled, a completed transcript is sent through this authenticated conversation without a review step.">
-                <Switch label="Send dictated speech automatically" checked={prefs.autoSendVoice} onChange={(value) => set({ autoSendVoice: value })} />
+                <Switch label="Send dictated speech automatically" checked={prefs.autoSendVoice}
+                  onChange={(value) => set(value ? { autoSendVoice: true } : { autoSendVoice: false, localContinuousVoice: false })} />
               </Row>
-              <Row title="Continue voice conversation" hint="After you start with the microphone, listen again after each reply. Requires on-device recognition and automatic sending; the browser keeps the microphone active between turns.">
+              <Row title="Continue voice conversation" hint="After you start voice chat, listen again after each reply. Requires an installed on-device speech pack, automatic sending, and spoken replies. Microphone access is only active during the session.">
                 <Switch label="Continue voice conversation" checked={prefs.localContinuousVoice}
-                  disabled={!prefs.autoSendVoice || prefs.recognitionMode !== "local" || localSpeechAvailability !== "available"}
+                  disabled={!prefs.autoSendVoice || !prefs.autoSpeak || prefs.recognitionMode !== "local" || localSpeechAvailability !== "available"}
                   onChange={(value) => set({ localContinuousVoice: value })} />
               </Row>
               <Row title="Interrupt speech when I speak" hint="Uses a local Web Audio volume detector only while a reply is being spoken; echo cancellation/noise suppression depend on your browser and microphone.">
@@ -291,8 +295,9 @@ export default function Settings() {
                 <input aria-label="Playback volume" type="range" min="0" max="1" step="0.05" value={prefs.voiceVolume}
                   onChange={(event) => set({ voiceVolume: Number(event.target.value) })} />
               </Row>
-              <Row title="Read replies aloud automatically" hint="Uses your device's built-in browser speech synthesis; no audio is uploaded.">
-                <Switch label="Read replies aloud automatically" checked={prefs.autoSpeak} onChange={(v) => set({ autoSpeak: v })} />
+              <Row title="Read replies aloud automatically" hint="Uses your device's built-in browser speech synthesis; no audio is uploaded. Required for continuous voice chat.">
+                <Switch label="Read replies aloud automatically" checked={prefs.autoSpeak}
+                  onChange={(value) => set(value ? { autoSpeak: true } : { autoSpeak: false, localContinuousVoice: false })} />
               </Row>
               <Row title="Test speech playback">
                 <button className="btn" onClick={testVoice}><Volume2 size={16} /> Test voice</button>

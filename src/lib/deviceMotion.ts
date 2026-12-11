@@ -1,6 +1,7 @@
 export type DeviceMotionSignal = "uncertain" | "motion_detected" | "no_significant_motion";
 export type DeviceOrientation = "flat" | "upright" | "tilted" | "unknown";
 export type CompassDirection = "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW";
+export type ActivityEstimate = "STATIONARY" | "HANDLING_OR_TILTING" | "WALKING" | "RUNNING" | "IN_VEHICLE" | "UNKNOWN";
 
 export interface DeviceSensorReading {
   capturedAt: string;
@@ -9,9 +10,42 @@ export interface DeviceSensorReading {
   headingDegrees?: number;
   compassDirection?: CompassDirection;
   movementMagnitude?: number;
+  movementVariance?: number;
 }
 
-type MotionPermissionConstructor = typeof DeviceMotionEvent & {
+export function estimateActivity(
+  speedKmh: number | undefined,
+  sensorReading: DeviceSensorReading | null,
+  now = Date.now()
+): ActivityEstimate {
+  if (speedKmh === undefined || !Number.isFinite(speedKmh) || speedKmh < 0 || speedKmh > 1000) {
+    return "UNKNOWN";
+  }
+
+  const readingAge = sensorReading ? now - Date.parse(sensorReading.capturedAt) : Infinity;
+  const readingIsFresh = Number.isFinite(readingAge) && readingAge >= -60_000 && readingAge <= 4_000;
+  const varianceIndicatesMovement = readingIsFresh &&
+    sensorReading?.movementVariance !== undefined &&
+    sensorReading.movementVariance >= 0.08;
+  const motionDetected = readingIsFresh && (
+    sensorReading?.motionSignal === "motion_detected" || varianceIndicatesMovement
+  );
+
+  if (speedKmh > 15) return "IN_VEHICLE";
+  if (speedKmh < 1) {
+    if (motionDetected) return "HANDLING_OR_TILTING";
+    if (!readingIsFresh || sensorReading?.motionSignal === "no_significant_motion") return "STATIONARY";
+    return "UNKNOWN";
+  }
+  if (readingIsFresh && !motionDetected && sensorReading?.motionSignal !== "uncertain") return "UNKNOWN";
+  if (speedKmh < 7) return "WALKING";
+  return "RUNNING";
+}
+
+type SensorPermissionConstructor = typeof DeviceMotionEvent & {
+  requestPermission?: () => Promise<PermissionState>;
+};
+type OrientationPermissionConstructor = typeof DeviceOrientationEvent & {
   requestPermission?: () => Promise<PermissionState>;
 };
 type ExtendedOrientationEvent = DeviceOrientationEvent & { webkitCompassHeading?: number };
@@ -31,24 +65,40 @@ export class DeviceMotionService {
   private motionListener: ((event: DeviceMotionEvent) => void) | null = null;
   private orientationListener: ((event: DeviceOrientationEvent) => void) | null = null;
   private quietTimer: number | null = null;
+  private availabilityTimer: number | null = null;
 
   async start(
     onSignal: (signal: DeviceMotionSignal) => void,
-    onReading: (reading: DeviceSensorReading) => void
+    onReading: (reading: DeviceSensorReading) => void,
+    onMotionSupport: (supported: boolean) => void = () => {}
   ) {
     this.stop();
     if (!window.isSecureContext) {
       throw new Error("Motion sensing requires a secure connection (HTTPS or localhost).");
     }
 
-    const motionConstructor = window.DeviceMotionEvent as MotionPermissionConstructor | undefined;
-    const orientationConstructor = window.DeviceOrientationEvent;
+    const motionConstructor = window.DeviceMotionEvent as SensorPermissionConstructor | undefined;
+    const orientationConstructor = window.DeviceOrientationEvent as OrientationPermissionConstructor | undefined;
     if (!motionConstructor && !orientationConstructor) {
+      onMotionSupport(false);
       throw new Error("This browser does not provide motion or orientation sensors.");
     }
+    const permissionRequests: Array<{ kind: "motion" | "orientation"; request: Promise<PermissionState> }> = [];
     if (typeof motionConstructor?.requestPermission === "function") {
-      const permission = await motionConstructor.requestPermission();
-      if (permission !== "granted") throw new Error("Motion sensor permission was not granted.");
+      permissionRequests.push({ kind: "motion", request: motionConstructor.requestPermission() });
+    }
+    if (typeof orientationConstructor?.requestPermission === "function") {
+      permissionRequests.push({ kind: "orientation", request: orientationConstructor.requestPermission() });
+    }
+    const permissionResults = await Promise.all(permissionRequests.map(async ({ kind, request }) => {
+      try {
+        return { kind, permission: await request };
+      } catch {
+        return { kind, permission: "denied" as PermissionState };
+      }
+    }));
+    if (permissionResults.some(({ kind, permission }) => kind === "motion" && permission !== "granted")) {
+      throw new Error("Motion sensor permission was not granted.");
     }
 
     let reading: DeviceSensorReading = {
@@ -57,7 +107,9 @@ export class DeviceMotionService {
       orientation: "unknown"
     };
     let previous: { x: number; y: number; z: number } | null = null;
+    let gravityEstimate: { x: number; y: number; z: number } | null = null;
     let hasUsableReadings = false;
+    let movementSamples: number[] = [];
     let lastMotionAt = Date.now();
     let lastUsableReadingAt = 0;
     let lastPublishedAt = 0;
@@ -72,28 +124,61 @@ export class DeviceMotionService {
 
     if (motionConstructor) {
       this.motionListener = (event) => {
-        const acceleration = event.acceleration ?? event.accelerationIncludingGravity;
-        const { x, y, z } = acceleration ?? {};
-        if (![x, y, z].every((value) => typeof value === "number" && Number.isFinite(value))) {
+        const isUsable = (value: DeviceMotionEvent["acceleration"]) =>
+          value && [value.x, value.y, value.z].every((axis) => typeof axis === "number" && Number.isFinite(axis));
+        const linearAcceleration = isUsable(event.acceleration) ? event.acceleration : null;
+        const accelerationIncludingGravity = !linearAcceleration && isUsable(event.accelerationIncludingGravity)
+          ? event.accelerationIncludingGravity
+          : null;
+        const acceleration = linearAcceleration ?? accelerationIncludingGravity;
+        if (!acceleration) {
           publish({ motionSignal: "uncertain", movementMagnitude: undefined });
           return;
         }
-        const current = { x: x as number, y: y as number, z: z as number };
+        const measured = {
+          x: acceleration.x as number,
+          y: acceleration.y as number,
+          z: acceleration.z as number
+        };
+        let current = measured;
+        if (accelerationIncludingGravity) {
+          gravityEstimate = gravityEstimate
+            ? {
+                x: gravityEstimate.x * 0.8 + measured.x * 0.2,
+                y: gravityEstimate.y * 0.8 + measured.y * 0.2,
+                z: gravityEstimate.z * 0.8 + measured.z * 0.2
+              }
+            : measured;
+          current = {
+            x: measured.x - gravityEstimate.x,
+            y: measured.y - gravityEstimate.y,
+            z: measured.z - gravityEstimate.z
+          };
+        }
+        if (!hasUsableReadings) onMotionSupport(true);
         hasUsableReadings = true;
         lastUsableReadingAt = Date.now();
         const movementMagnitude = previous
           ? Math.hypot(current.x - previous.x, current.y - previous.y, current.z - previous.z)
           : 0;
+        movementSamples = [...movementSamples, movementMagnitude].slice(-12);
+        const mean = movementSamples.reduce((sum, sample) => sum + sample, 0) / movementSamples.length;
+        const movementVariance = movementSamples.reduce((sum, sample) => sum + (sample - mean) ** 2, 0) / movementSamples.length;
         if (movementMagnitude >= 0.8) {
           lastMotionAt = Date.now();
           onSignal("motion_detected");
-          publish({ motionSignal: "motion_detected", movementMagnitude });
+          publish({ motionSignal: "motion_detected", movementMagnitude, movementVariance });
         } else {
-          publish({ movementMagnitude });
+          publish({ movementMagnitude, movementVariance });
         }
         previous = current;
       };
       window.addEventListener("devicemotion", this.motionListener);
+      this.availabilityTimer = window.setTimeout(() => {
+        if (!hasUsableReadings) onMotionSupport(false);
+      }, 5000);
+    } else {
+      onMotionSupport(false);
     }
 
     this.orientationListener = (event) => {
@@ -142,6 +227,10 @@ export class DeviceMotionService {
     if (this.quietTimer !== null) {
       window.clearInterval(this.quietTimer);
       this.quietTimer = null;
+    }
+    if (this.availabilityTimer !== null) {
+      window.clearTimeout(this.availabilityTimer);
+      this.availabilityTimer = null;
     }
   }
 }

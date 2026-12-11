@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, Download, FileUp, MoreHorizontal, Moon, Pencil, Sun, Trash2 } from "lucide-react";
 import { api, apiStream, ApiError } from "../lib/api";
 import { readSse } from "../lib/sse";
+import { readEnglishTextOnDevice } from "../lib/onDeviceOcr";
 import { STATUS_LABEL, useServiceStatus, type ServiceStatus } from "../lib/useServiceStatus";
 import { downloadText, firstName, greeting, slugify } from "../lib/format";
 import type { Conversation, Coordinates, Message, ResearchStatus, TurnDone } from "../lib/types";
@@ -10,20 +11,32 @@ import { useAuth } from "../context/AuthContext";
 import { useChats } from "../context/ChatsContext";
 import { usePrefs, type VoiceLanguage } from "../context/PreferencesContext";
 import { useTheme } from "../context/ThemeContext";
-import { isLocationFresh, useDeviceLocation } from "../context/LocationContext";
+import { isLocationFresh, useDeviceLocation, type LocationFix } from "../context/LocationContext";
+import { estimateActivity } from "../lib/deviceMotion";
 import { useToast } from "../context/ToastContext";
 import { Logo } from "../components/Logo";
 import Composer, { IMAGE_EXT, TEXT_EXT, fileExt, isImage, type VoiceCompletionResult } from "../components/Composer";
 import MessageView, { splitAttachments, type UiMessage } from "../components/MessageView";
+import CameraInspect from "../components/CameraInspect";
 import AuditFlow from "../components/AuditFlow";
 import { PlanForm } from "../components/PlanForm";
 import { ConfirmDialog, Menu, MenuItem, MenuSep, Modal, Notice, Spinner } from "../components/ui";
 import { matchVoiceCommand } from "../lib/voiceCommands";
 import type { VoiceAssistantStatus } from "../lib/speech";
+import { Capacitor } from "@capacitor/core";
+import { Camera, CameraResultType, CameraSource } from "@capacitor/camera";
 
 const MAX_FILES = 4, MAX_FILE = 4 * 1024 * 1024, MAX_TOTAL = 10 * 1024 * 1024, MAX_TEXT_FILE = 256 * 1024;
 const MAX_CONTENT_BYTES = 32 * 1024;
 const CONSENT_KEY = "dreamline.fileConsent";
+const CAMERA_INSPECTION_QUESTION = /\b(?:what(?:'s|\s+is)?\s+(?:this|that)|identify\s+(?:this|that)|describe\s+(?:this|that)|read\s+(?:this|that)\s+(?:sign|label|text)|what\s+does\s+(?:this|that)\s+(?:sign|label)\s+say|que\s+es\s+esto|lee\s+(?:este|ese)\s+(?:cartel|letrero|texto))\b/i;
+const LOCATION_QUESTION = /\b(?:where\s+am\s+i|my\s+location|near\s+me|nearby|nearest|closest|around\s+me|near\s+(?:my\s+)?(?:current\s+)?(?:location|position)|around\s+(?:my\s+)?(?:current\s+)?(?:location|position)|near\s+here|around\s+here|near\s+where\s+i\s+am|around\s+where\s+i\s+am|close\s+to\s+(?:me|where\s+i\s+am)|in\s+my\s+(?:area|vicinity)|what(?:'s|\s+is)\s+(?:around|near)\s+me|places?\s+(?:around|near|nearby)|business(?:es)?\s+(?:near|nearby)|shops?\s+(?:near|nearby)|landmarks?\s+(?:near|nearby)|hospitals?\s+(?:near|nearby)|pharmacies\s+(?:near|nearby)|restaurants?\s+(?:near|nearby)|fuel\s+stations?\s+(?:near|nearby)|petrol\s+stations?\s+(?:near|nearby)|gas\s+stations?\s+(?:near|nearby)|temperature\s+here|weather\s+(?:here|near\s+me)|donde\s+estoy|mi\s+ubicacion|cerca\s+de\s+mi|alrededor\s+de\s+mi|que\s+hay\s+cerca|por\s+aqui|aqui\s+cerca|cerca\s+de\s+donde\s+estoy)\b/i;
+const MOVEMENT_QUESTION = /\b(?:am\s+i\s+(?:moving|stationary|walking|running|traveling|travelling|in\s+(?:a\s+)?vehicle)|is\s+my\s+(?:device|phone)\s+moving|have\s+i\s+(?:moved|been\s+moving)|did\s+i\s+move|how\s+fast\s+am\s+i\s+(?:moving|going)|what(?:'s|\s+is)\s+my\s+(?:current\s+)?speed|my\s+(?:movement|speed)|which\s+direction\s+am\s+i\s+(?:facing|heading)|what\s+direction\s+am\s+i\s+facing|am\s+i\s+going\s+(?:somewhere|anywhere)|me\s+estoy\s+moviendo|estoy\s+en\s+movimiento|a\s+que\s+velocidad\s+voy|hacia\s+donde\s+estoy\s+mirando)\b/i;
+
+function isLocationQuestion(content: string) {
+  const normalized = content.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return LOCATION_QUESTION.test(normalized) || MOVEMENT_QUESTION.test(normalized);
+}
 
 const SUGGESTIONS = [
   "Help me turn a rough idea into a step-by-step plan.",
@@ -36,20 +49,31 @@ interface Turn {
   content: string;
   files: File[];
   research: boolean;
-  coords: Coordinates | null;
+  coords: (Coordinates & {
+    movementState: "moving" | "stationary" | "uncertain";
+    movementSource: "location_speed" | "location_delta" | "unknown";
+    speedKmh: number | null;
+    headingDegrees: number | null;
+  }) | null;
   responseLanguage: VoiceLanguage;
   researchMode?: "auto" | "search" | "extract";
   voice?: boolean;
+  voiceCall?: boolean;
   voiceUsesTool?: boolean;
-  deviceTelemetry?: {
-    activity: "STATIONARY" | "HANDLING_OR_TILTING" | "WALKING" | "RUNNING" | "IN_VEHICLE" | "UNKNOWN";
+  motion?: {
+    motionSupported: boolean;
+    activitySource: "motion_sensor" | "location_speed" | "unknown";
+    deviceFormFactor: "mobile" | "tablet" | "desktop" | "unknown";
+    activityState: "STATIONARY" | "HANDLING_OR_TILTING" | "WALKING" | "RUNNING" | "IN_VEHICLE" | "UNKNOWN";
     motionSignal: "uncertain" | "motion_detected" | "no_significant_motion";
     orientation: "flat" | "upright" | "tilted" | "unknown";
     headingDegrees: number | null;
     compassDirection: "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW" | null;
     speedKmh: number | null;
+    movementVariance: number | null;
     capturedAt: string;
   } | null;
+  vision?: { ocrText: string; capturedAt: string } | null;
 }
 
 const VOICE_STATUS_LABEL: Record<VoiceAssistantStatus, string> = {
@@ -62,6 +86,82 @@ const VOICE_STATUS_LABEL: Record<VoiceAssistantStatus, string> = {
   interrupted: "Interrupted",
   unavailable: "Voice unavailable"
 };
+
+function motionTelemetryFor(
+  device: ReturnType<typeof useDeviceLocation>,
+  location?: Coordinates | null
+): Turn["motion"] {
+  if (!device.shareMotionTelemetry) return null;
+  const reading = device.sensorReading;
+  const age = reading ? Date.now() - Date.parse(reading.capturedAt) : Infinity;
+  const readingIsFresh = Number.isFinite(age) && age >= -60_000 && age <= 4_000;
+  const locationReading = location;
+  const speedKmh = locationReading &&
+      isLocationFresh(locationReading.timestamp) &&
+      locationReading.accuracy <= 100 &&
+      typeof locationReading.speed === "number" &&
+      Number.isFinite(locationReading.speed) &&
+      locationReading.speed >= 0 &&
+      locationReading.speed <= 1000 / 3.6
+    ? locationReading.speed * 3.6
+    : null;
+  const sensorReadingIsCurrent = device.motionSupported === true &&
+    device.motionState === "active" &&
+    Boolean(reading) &&
+    readingIsFresh;
+  const activitySource = sensorReadingIsCurrent
+    ? "motion_sensor"
+    : speedKmh !== null
+      ? "location_speed"
+      : "unknown";
+  if (activitySource === "unknown" && device.motionSupported !== false) return null;
+  const currentSensorReading = sensorReadingIsCurrent ? reading! : null;
+  return {
+    motionSupported: device.motionSupported === true,
+    activitySource,
+    deviceFormFactor: device.deviceFormFactor,
+    activityState: activitySource === "unknown"
+      ? "UNKNOWN"
+      : estimateActivity(
+          speedKmh ?? undefined,
+          currentSensorReading,
+          Date.now()
+        ),
+    motionSignal: currentSensorReading?.motionSignal ?? "uncertain",
+    orientation: currentSensorReading?.orientation ?? "unknown",
+    headingDegrees: currentSensorReading?.headingDegrees ?? null,
+    compassDirection: currentSensorReading?.compassDirection ?? null,
+    speedKmh,
+    movementVariance: currentSensorReading?.movementVariance ?? null,
+    capturedAt: sensorReadingIsCurrent
+      ? currentSensorReading!.capturedAt
+      : activitySource === "location_speed"
+        ? locationReading!.timestamp
+        : new Date().toISOString()
+  };
+}
+
+function locationContextFor(location: LocationFix): NonNullable<Turn["coords"]> | null {
+  if (!isLocationFresh(location.timestamp)) return null;
+  const speedKmh = location.accuracy <= 100 && typeof location.speed === "number" &&
+      Number.isFinite(location.speed) && location.speed >= 0 && location.speed <= 1000 / 3.6
+    ? location.speed * 3.6
+    : null;
+  return {
+    latitude: location.latitude,
+    longitude: location.longitude,
+    accuracy: location.accuracy,
+    timestamp: location.timestamp,
+    movementState: location.movementState,
+    movementSource: location.movementSource,
+    speedKmh,
+    headingDegrees: location.accuracy <= 100 && typeof location.speed === "number" &&
+        location.speed >= 0.5 && typeof location.heading === "number" &&
+        Number.isFinite(location.heading) && location.heading >= 0 && location.heading < 360
+      ? location.heading
+      : null
+  };
+}
 const toUi = (m: Message): UiMessage => ({
   key: m.id,
   role: m.role === "assistant" ? "assistant" : "user",
@@ -91,6 +191,8 @@ export default function Chat() {
 
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraVision, setCameraVision] = useState<{ file: File; ocrText: string; capturedAt: string } | null>(null);
   const [research, setResearch] = useState(false);
   const [alwaysResearch, setAlwaysResearch] = useState(false);
   const [alwaysResearchLoaded, setAlwaysResearchLoaded] = useState(false);
@@ -120,6 +222,7 @@ export default function Chat() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const dragDepth = useRef(0);
   const speechUtterance = useRef<SpeechSynthesisUtterance | null>(null);
+  const voiceCallActiveRef = useRef(false);
 
   function stopSpeaking() {
     const wasSpeaking = speechUtterance.current !== null || speakingMessageKey !== null;
@@ -143,6 +246,7 @@ export default function Chat() {
 
   function speakReply(content: string, messageKey: string) {
     if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") {
+      setVoiceStatus("unavailable");
       toast.error("Speech playback is not supported in this browser.");
       return;
     }
@@ -154,6 +258,7 @@ export default function Chat() {
       .replace(/\s+/g, " ")
       .trim();
     if (!spokenText) {
+      setVoiceStatus("unavailable");
       toast.error("This reply does not contain text that can be read aloud.");
       return;
     }
@@ -185,6 +290,7 @@ export default function Chat() {
     };
     window.speechSynthesis.cancel();
     speechUtterance.current = utterance;
+    setVoiceStatus("speaking");
     window.speechSynthesis.speak(utterance);
   }
 
@@ -271,54 +377,50 @@ export default function Chat() {
 
   /* ---------------------------------- attachments ------------------------------ */
   async function captureCameraFrame() {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      toast.error("Camera capture is not supported by this browser.");
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const photo = await Camera.getPhoto({
+          quality: 82,
+          allowEditing: false,
+          resultType: CameraResultType.Base64,
+          source: CameraSource.Camera,
+          correctOrientation: true
+        });
+        if (!photo.base64String) throw new Error("The native camera returned no image.");
+        const bytes = atob(photo.base64String);
+        const data = new Uint8Array(bytes.length);
+        for (let index = 0; index < bytes.length; index++) data[index] = bytes.charCodeAt(index);
+        const file = new File([data], `camera-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`, { type: "image/jpeg" });
+        const capturedAt = new Date().toISOString();
+        addFiles([file]);
+        let ocrText = "";
+        let ocrError: string | null = null;
+        try {
+          ocrText = await readEnglishTextOnDevice(file);
+        } catch {
+          ocrError = "On-device OCR could not finish; the captured image is still available for visual analysis.";
+        }
+        setCameraVision({ file, ocrText, capturedAt });
+        if (ocrError) {
+          toast.error(ocrError);
+        } else {
+          toast.info(ocrText ? "Camera frame captured; visible text was read on this device." : "Camera frame captured. Review it and send it for image analysis.");
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Native camera access was not available.");
+      }
       return;
     }
-    let stream: MediaStream | null = null;
-    const video = document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false
-      });
-      video.srcObject = stream;
-      await video.play();
-      await new Promise<void>((resolve) => {
-        if (video.readyState >= 2) resolve();
-        else video.addEventListener("loadeddata", () => resolve(), { once: true });
-      });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.min(1280, video.videoWidth || 1280);
-      canvas.height = Math.min(720, video.videoHeight || 720);
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Could not prepare the camera frame.");
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob((value) => value ? resolve(value) : reject(new Error("Could not encode the camera frame.")), "image/jpeg", 0.82);
-      });
-      const file = new File([blob], `camera-${new Date().toISOString().replace(/[:.]/g,"-")}.jpg`, { type: "image/jpeg" });
-      addFiles([file]);
-      toast.info("Camera frame captured. Local OCR is starting.");
-      try {
-        const { recognize } = await import("tesseract.js");
-        const result = await recognize(file, "eng");
-        const ocr = result.data.text.replace(/\s+/g, " ").trim().slice(0, 4000);
-        if (ocr) {
-          setText((current) => `${current}${current ? "\n" : ""}Visible text detected: ${ocr}`);
-        } else {
-          toast.info("No readable text was detected in the frame.");
-        }
-      } catch {
-        toast.error("The camera frame is attached, but local OCR could not run.");
-      }
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Camera access was not available.");
-    } finally {
-      stream?.getTracks().forEach((track) => track.stop());
-      video.srcObject = null;
+    setCameraOpen(true);
+  }
+
+  function onCameraCaptured(file: File, ocrText: string, capturedAt: string, ocrError?: string) {
+    addFiles([file]);
+    setCameraVision({ file, ocrText, capturedAt });
+    if (ocrError) {
+      toast.error(ocrError);
+    } else {
+      toast.info(ocrText ? "Camera frame captured; visible text was read on this device." : "Camera frame captured. Review it and send it for image analysis.");
     }
   }
 
@@ -410,7 +512,7 @@ export default function Chat() {
         setShareLocation(false);
         return;
       case "share_location": {
-        const coords = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request();
+        const coords = await device.request();
         if (coords) {
           setShareLocation(true);
           toast.info("Your current location is ready to share with the next message.");
@@ -440,12 +542,13 @@ export default function Chat() {
       /\b(?:who|what|when|where|how|tell me|find|quien|que|cuando|donde|como|dime|busca)\b/i.test(normalized);
     const webSearch = extraction || explicitSearch || freshRequest ||
       (weather && explicitPlace);
-    const location = /\b(?:where am i|my location|near me|nearby|nearest|closest|temperature here|donde estoy|mi ubicacion|cerca de mi|cercan[oa]s?|mas cercan[oa]|aqui)\b/i.test(normalized) ||
+    const location = isLocationQuestion(content) ||
+      /\b(?:nearby|nearest|closest|cercan[oa]s?|mas cercan[oa])\b/i.test(normalized) ||
       (weather && !explicitPlace);
     return { researchMode: extraction ? "extract" as const : webSearch ? "search" as const : undefined, location };
   }
 
-  async function completeVoiceInput(content: string, autoSend: boolean): Promise<VoiceCompletionResult> {
+  async function completeVoiceInput(content: string, autoSend: boolean, voiceCall = false): Promise<VoiceCompletionResult> {
     const command = matchVoiceCommand(content);
     if (command) {
       await runVoiceCommand(command);
@@ -462,9 +565,7 @@ export default function Chat() {
       return "keep";
     }
     const wantsLocation = shareLocation || device.alwaysShareLocation || intent.location;
-    const coords = wantsLocation
-      ? device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request()
-      : null;
+    const coords = wantsLocation ? await device.request() : null;
 
     if (wantsLocation && !coords) {
       if (autoSend) setText(content);
@@ -494,19 +595,12 @@ export default function Chat() {
       ...(shouldResearch && (alwaysResearch || (research && researchMode === "search"))
         ? { researchMode: "search" as const }
         : shouldResearch && intent.researchMode ? { researchMode: intent.researchMode } : {}),
-      coords: coords ?? null,
+      coords: coords ? locationContextFor(coords) : null,
       responseLanguage: prefs.voiceLanguage,
       voice: true,
+      voiceCall,
       voiceUsesTool: Boolean(shouldResearch || intent.location),
-      deviceTelemetry: device.sensorReading ? {
-        activity: device.activityEstimate,
-        motionSignal: device.sensorReading.motionSignal,
-        orientation: device.sensorReading.orientation,
-        headingDegrees: device.sensorReading.headingDegrees ?? null,
-        compassDirection: device.sensorReading.compassDirection ?? null,
-        speedKmh: coords?.speed !== undefined ? coords.speed * 3.6 : null,
-        capturedAt: device.sensorReading.capturedAt
-      } : null
+      motion: motionTelemetryFor(device, coords)
     };
     startTurn(turn);
     return "submitted";
@@ -517,16 +611,19 @@ export default function Chat() {
     if (sending || sendLockRef.current || pendingTurn) return;
     const content = text.trim();
     if (!content && !files.length) return;
+    if (CAMERA_INSPECTION_QUESTION.test(content) && !files.some(isImage)) {
+      toast.info("Capture a frame so I can inspect the scene or read the sign. Your message will remain here until you send it.");
+      await captureCameraFrame();
+      return;
+    }
     if (new TextEncoder().encode(content).length > MAX_CONTENT_BYTES) { toast.error("That message is too long (32 KiB maximum)."); return; }
     sendLockRef.current = true;
     let turnStarted = false;
     try {
-      const shouldShareLocation = shareLocation || device.alwaysShareLocation;
-      let sharedCoordinates: Coordinates | null = null;
+      const shouldShareLocation = shareLocation || device.alwaysShareLocation || isLocationQuestion(content);
+      let sharedCoordinates: LocationFix | null = null;
       if (shouldShareLocation) {
-        sharedCoordinates = device.coords && isLocationFresh(device.coords.timestamp)
-          ? device.coords
-          : await device.request();
+        sharedCoordinates = await device.request();
         if (!sharedCoordinates) {
           toast.error(device.error ?? "Could not refresh your location. The message was not sent.");
           return;
@@ -540,21 +637,11 @@ export default function Chat() {
         ...(alwaysResearch
           ? { researchMode: "search" as const }
           : research && researchMode !== "auto" ? { researchMode } : {}),
-        coords: sharedCoordinates ? {
-          latitude: sharedCoordinates.latitude,
-          longitude: sharedCoordinates.longitude,
-          accuracy: sharedCoordinates.accuracy,
-          timestamp: sharedCoordinates.timestamp
-        } : null,
-        deviceTelemetry: device.sensorReading ? {
-          activity: device.activityEstimate,
-          motionSignal: device.sensorReading.motionSignal,
-          orientation: device.sensorReading.orientation,
-          headingDegrees: device.sensorReading.headingDegrees ?? null,
-          compassDirection: device.sensorReading.compassDirection ?? null,
-          speedKmh: sharedCoordinates?.speed !== undefined ? sharedCoordinates.speed * 3.6 : null,
-          capturedAt: device.sensorReading.capturedAt
-        } : null,
+        coords: sharedCoordinates ? locationContextFor(sharedCoordinates) : null,
+        motion: motionTelemetryFor(device, sharedCoordinates),
+        ...(cameraVision && files.includes(cameraVision.file)
+          ? { vision: { ocrText: cameraVision.ocrText, capturedAt: cameraVision.capturedAt } }
+          : {}),
         responseLanguage: prefs.voiceLanguage
       };
       if (files.length && !consentRemembered()) { setPendingTurn(turn); return; }
@@ -568,6 +655,7 @@ export default function Chat() {
   function startTurn(turn: Turn) {
     setPendingTurn(null);
     setText(""); setFiles([]); setResearch(false); setResearchMode("auto"); setShareLocation(false);
+    setCameraVision(null);
     void runTurn(turn);
   }
 
@@ -576,14 +664,14 @@ export default function Chat() {
       device.disableAlwaysShareLocation();
       return;
     }
-    const coords = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request();
+    const coords = await device.request();
     if (coords) device.enableAlwaysShareLocation();
     else toast.error(device.error ?? "Could not enable continuous location sharing.");
   }
 
   async function toggleLocation() {
     if (shareLocation) { setShareLocation(false); return; }
-    const coords = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : await device.request();
+    const coords = await device.request();
     if (coords) setShareLocation(true); else toast.error(device.error ?? "Could not get your location.");
   }
 
@@ -605,7 +693,8 @@ export default function Chat() {
     ]);
     lastTurn.current = turn;
     setSending(true);
-    if (turn.voice) setVoiceStatus(turn.voiceUsesTool ? "using_tool" : "thinking");
+    const voiceTurnActive = () => turn.voice && (!turn.voiceCall || voiceCallActiveRef.current);
+    if (voiceTurnActive()) setVoiceStatus(turn.voiceUsesTool ? "using_tool" : "thinking");
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -640,7 +729,8 @@ export default function Chat() {
         if (turn.research && turn.researchMode) form.append("researchMode", turn.researchMode);
         form.append("responseLanguage", turn.responseLanguage);
         if (turn.coords) form.append("locationContext", JSON.stringify(turn.coords));
-        if (turn.deviceTelemetry) form.append("deviceTelemetry", JSON.stringify(turn.deviceTelemetry));
+        if (turn.motion) form.append("motion", JSON.stringify(turn.motion));
+        if (turn.vision) form.append("vision", JSON.stringify(turn.vision));
         turn.files.forEach((f) => form.append("attachments", f, f.name));
         init = { method: "POST", form, signal: ctrl.signal };
       } else {
@@ -651,7 +741,8 @@ export default function Chat() {
           ...(turn.research && turn.researchMode ? { researchMode: turn.researchMode } : {}),
           responseLanguage: turn.responseLanguage,
           ...(turn.coords ? { locationContext: turn.coords } : {}),
-          ...(turn.deviceTelemetry ? { deviceTelemetry: turn.deviceTelemetry } : {})
+          ...(turn.motion ? { motion: turn.motion } : {}),
+          ...(turn.vision ? { vision: turn.vision } : {})
         } };
       }
 
@@ -660,11 +751,11 @@ export default function Chat() {
 
       for await (const event of readSse(response)) {
         if (event.type === "text") {
-          if (turn.voice) setVoiceStatus("thinking");
+          if (voiceTurnActive()) setVoiceStatus("thinking");
           answer += String(event.delta ?? "");
           patch((m) => ({ ...m, content: answer }));
         } else if (event.type === "tool_call") {
-          if (turn.voice) setVoiceStatus("using_tool");
+          if (voiceTurnActive()) setVoiceStatus("using_tool");
         } else if (event.type === "done") {
           const done = event.response as TurnDone;
           if (!answer && done.result?.text) answer = done.result.text;
@@ -673,8 +764,8 @@ export default function Chat() {
             setMessages((prev) => prev.map((m) => m.key === userKeyToPersist ? { ...m, key: done.userMessage.id } : m));
           }
           patch((m) => ({ ...m, key: done.assistantMessage?.id ?? m.key, content: visibleAnswer, state: undefined, meta: done.result }));
-          if (prefs.autoSpeak) speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
-          else if (turn.voice) setVoiceStatus("idle");
+          if (prefs.autoSpeak && (!turn.voiceCall || voiceCallActiveRef.current)) speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
+          else if (voiceTurnActive()) setVoiceStatus("idle");
           chats.touch(done.conversation);
           if (done.conversation) setThreadConv(done.conversation);
         } else if (event.type === "error") {
@@ -686,11 +777,11 @@ export default function Chat() {
     } catch (e) {
       if ((e as Error).name === "AbortError") {
         patch((m) => ({ ...m, state: "stopped", content: answer || "Stopped." }));
-        if (turn.voice) setVoiceStatus("interrupted");
+        if (voiceTurnActive()) setVoiceStatus("interrupted");
       } else {
         const message = e instanceof ApiError ? e.message : "Something went wrong.";
         patch((m) => ({ ...m, state: "error", content: answer ? `${answer}\n\n(Response interrupted: ${message})` : message }));
-        if (turn.voice) setVoiceStatus("unavailable");
+        if (voiceTurnActive()) setVoiceStatus("unavailable");
         if (!answer) toast.error(message);
         void recheck();
       }
@@ -746,15 +837,25 @@ export default function Chat() {
 
   const composer = (
     <Composer
-      text={text} setText={setText} files={files} onAddFiles={addFiles} onRemoveFile={(f) => setFiles((l) => l.filter((x) => x !== f))}
+      text={text} setText={setText} files={files} onAddFiles={addFiles} onRemoveFile={(f) => {
+        setFiles((current) => current.filter((item) => item !== f));
+        setCameraVision((current) => current?.file === f ? null : current);
+      }}
       research={research} setResearch={setResearch} canResearch={researchStatus?.enabled === true}
       alwaysResearch={alwaysResearch} setAlwaysResearch={setAlwaysResearch}
       location={shareLocation} locating={device.loading} toggleLocation={() => void toggleLocation()}
       alwaysLocation={device.alwaysShareLocation} toggleAlwaysLocation={() => void toggleAlwaysLocation()}
       speechLanguage={prefs.voiceLanguage} recognitionMode={prefs.recognitionMode} autoSendVoice={prefs.autoSendVoice}
-      localContinuousVoice={prefs.localContinuousVoice} bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null}
+      localContinuousVoice={prefs.localContinuousVoice} bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null} voiceStatus={voiceStatus}
       onVoiceStart={stopSpeaking} onVoiceComplete={completeVoiceInput} onVoiceState={setVoiceStatus}
-      onToggleVoiceResponses={() => setPrefs({ autoSpeak: !prefs.autoSpeak })}
+      onVoiceCallState={(active) => { voiceCallActiveRef.current = active; }}
+      onToggleVoiceResponses={() => {
+        const enabled = !prefs.autoSpeak;
+        if (!enabled) stopSpeaking();
+        setPrefs(enabled
+          ? { autoSpeak: true }
+          : { autoSpeak: false, localContinuousVoice: false });
+      }}
       sending={sending} onSend={requestSend} onStop={() => abortRef.current?.abort()} inputRef={inputRef}
       maxInputBytes={MAX_CONTENT_BYTES}
       onNewPlan={() => setPlanOpen(true)} onAudit={() => setAuditOpen(true)} onGenerateImage={() => navigate("/images")} onReadPage={() => navigate("/research")}
@@ -820,7 +921,13 @@ export default function Chat() {
         <div className={`voice-status ${voiceStatus}`} role="status" aria-live="polite">
           <span aria-hidden />
           <strong>{VOICE_STATUS_LABEL[voiceStatus]}</strong>
-          {voiceStatus === "idle" && <span className="muted">Microphone is off until you start it.</span>}
+          {voiceStatus === "idle" && (
+            <span className="muted">
+              {prefs.localContinuousVoice && prefs.autoSendVoice && prefs.autoSpeak && prefs.recognitionMode === "local"
+                ? "Use the voice-wave button for a call-style conversation; the mic button is for dictation."
+                : "Use the mic for dictation. Configure on-device voice chat in Settings for continuous spoken turns."}
+            </span>
+          )}
         </div>
         {speakingMessageKey && <p className="small muted" role="status">Speaking reply… <button className="link" onClick={stopSpeaking}>Stop speaking</button></p>}
         {showJump && <button className="jump" onClick={jumpToEnd} aria-label="Scroll to latest"><ArrowDown size={16} /></button>}
@@ -829,6 +936,7 @@ export default function Chat() {
 
       {pendingTurn && <FileConsent files={pendingTurn.files} onCancel={() => setPendingTurn(null)}
         onConfirm={(remember) => { if (remember) { try { sessionStorage.setItem(CONSENT_KEY, "1"); } catch { /* storage blocked */ } } startTurn(pendingTurn); }} />}
+      {cameraOpen && <CameraInspect onClose={() => setCameraOpen(false)} onCaptured={onCameraCaptured} />}
       {confirmVoiceTracking && (
         <ConfirmDialog title="Start location tracking?" confirmLabel="Start tracking" onCancel={() => setConfirmVoiceTracking(false)}
           onConfirm={() => { setConfirmVoiceTracking(false); device.startTracking(); }}>

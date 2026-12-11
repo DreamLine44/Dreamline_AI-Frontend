@@ -1,18 +1,41 @@
 import { useEffect, useState } from "react";
-import { CloudSun, Compass, ExternalLink, MapPin, Navigation, Store } from "lucide-react";
+import { Activity, CloudSun, Compass, ExternalLink, LocateFixed, MapPin, Navigation, Pause, Play, RefreshCw, Square, Store, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { formatDistance } from "../lib/format";
 import type { Forecast, Geocode, Nearby, Weather } from "../lib/types";
 import { isLocationFresh, useDeviceLocation } from "../context/LocationContext";
+import { isNativeApp, openNativeLocationSettings } from "../lib/nativeLocation";
 import { useToast } from "../context/ToastContext";
 import { EmptyState, Notice, PageHead, Spinner } from "../components/ui";
 
 const CATEGORIES: [string, string][] = [
-  ["pharmacy", "Pharmacies"], ["food", "Food"], ["groceries", "Groceries"], ["fuel", "Fuel stations"], ["healthcare", "Healthcare"], ["hospitals", "Hospitals"], ["hotels", "Hotels and lodging"],
+  ["places", "Nearby places"], ["pharmacy", "Pharmacies"], ["food", "Food"], ["groceries", "Groceries"], ["fuel", "Fuel stations"], ["healthcare", "Healthcare"], ["hospitals", "Hospitals"], ["hotels", "Hotels and lodging"],
   ["banks", "Banks"], ["atms", "ATMs"], ["shopping", "Shopping centres"], ["parks", "Parks"], ["transit", "Public transport"], ["post_offices", "Post offices"]
 ];
 const RADII = [500, 1000, 2000, 5000];
 const MAX_NEARBY_ACCURACY_METERS = 100;
+const CLEAR_RESULTS_AFTER_MOVEMENT_METERS = 100;
+
+function distanceBetweenCoordinates(
+  first: { latitude: number; longitude: number },
+  second: { latitude: number; longitude: number }
+) {
+  const latitudeDelta = (second.latitude - first.latitude) * 111_320;
+  const longitudeDelta = (second.longitude - first.longitude) *
+    111_320 * Math.cos(first.latitude * Math.PI / 180);
+  return Math.hypot(latitudeDelta, longitudeDelta);
+}
+
+function movedBeyondReliableThreshold(
+  first: { latitude: number; longitude: number; accuracy: number },
+  second: { latitude: number; longitude: number; accuracy: number }
+) {
+  const movementThreshold = Math.max(
+    CLEAR_RESULTS_AFTER_MOVEMENT_METERS,
+    first.accuracy + second.accuracy
+  );
+  return distanceBetweenCoordinates(first, second) > movementThreshold;
+}
 
 export default function NearbyPage() {
   const toast = useToast();
@@ -23,12 +46,15 @@ export default function NearbyPage() {
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [nearby, setNearby] = useState<Nearby | null>(null);
   const [nearbyProvider, setNearbyProvider] = useState<"google_places" | "openstreetmap" | null>(null);
+  const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
   const [category, setCategory] = useState("pharmacy");
   const [radius, setRadius] = useState(2000);
   const [preciseLookup, setPreciseLookup] = useState(false);
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
   const locationAccuracyMeters = device.coords?.accuracy ?? Infinity;
   const geocodeAccuracyLimit = preciseLookup ? 100 : 5000;
+  const nativeApp = isNativeApp();
+  const wakeLockSupported = !nativeApp && typeof navigator !== "undefined" && "wakeLock" in navigator;
 
   useEffect(() => {
     let active = true;
@@ -39,129 +65,246 @@ export default function NearbyPage() {
   }, []);
 
   async function run<T>(name: string, path: string, body: object, set: (v: T) => void, maximumAccuracyMeters?: number) {
-    if (!device.coords || !isLocationFresh(device.coords.timestamp)) {
-      toast.error("Update your device location before using nearby services.");
-      return;
-    }
-    if (maximumAccuracyMeters !== undefined && device.coords.accuracy > maximumAccuracyMeters) {
-      toast.error(`Location accuracy is ±${Math.round(device.coords.accuracy)} m, too imprecise for this lookup. Improve location precision and try again.`);
-      return;
-    }
+    const needsFreshFix = name === "place" || name === "nearby";
     setBusy(name);
-    try { set(await api<T>(path, { method: "POST", body })); }
+    try {
+      const location = needsFreshFix ? await device.request() : device.coords;
+      if (!location || !isLocationFresh(location.timestamp)) {
+        toast.error("Update your device location before using nearby services.");
+        return;
+      }
+      if (maximumAccuracyMeters !== undefined && location.accuracy > maximumAccuracyMeters) {
+        toast.error(`Location accuracy is ±${Math.round(location.accuracy)} m, too imprecise for this lookup. Improve location precision and try again.`);
+        return;
+      }
+      const requestBody = needsFreshFix
+        ? {
+            ...body,
+            latitude: location.latitude,
+            longitude: location.longitude,
+            ...(name === "nearby"
+              ? { accuracy: location.accuracy, timestamp: location.timestamp }
+              : {})
+          }
+        : body;
+      const result = await api<T>(path, { method: "POST", body: requestBody });
+      if (lookupCoordinates && movedBeyondReliableThreshold(lookupCoordinates, location)) {
+        setPlace(null);
+        setWeather(null);
+        setForecast(null);
+        setNearby(null);
+      }
+      set(result);
+      setLookupCoordinates({ latitude: location.latitude, longitude: location.longitude, accuracy: location.accuracy });
+    }
     catch (e) { toast.error(e instanceof ApiError ? e.message : "That request failed."); }
     finally { setBusy(null); }
+  }
+  useEffect(() => {
+    if (!lookupCoordinates || !device.coords) return;
+    if (!movedBeyondReliableThreshold(lookupCoordinates, device.coords)) return;
+    setPlace(null);
+    setWeather(null);
+    setForecast(null);
+    setNearby(null);
+    setLookupCoordinates(null);
+  }, [device.coords?.latitude, device.coords?.longitude, lookupCoordinates]);
+  async function openLocationSettings() {
+    try { await openNativeLocationSettings(); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Could not open location settings."); }
+  }
+  async function toggleAlwaysShareLocation() {
+    if (device.alwaysShareLocation) {
+      device.disableAlwaysShareLocation();
+      return;
+    }
+    const location = await device.request();
+    if (location) device.enableAlwaysShareLocation();
+    else toast.error(device.error ?? "Could not enable location sharing.");
+  }
+  function forgetLocation() {
+    device.clear();
+    setPlace(null);
+    setWeather(null);
+    setForecast(null);
+    setNearby(null);
+    setLookupCoordinates(null);
   }
   const pos = device.coords && positionIsCurrent
     ? { latitude: device.coords.latitude, longitude: device.coords.longitude }
     : null;
-  const movementLabel = device.movement === "moving" ? "moving" : device.movement === "stationary" ? "stationary" : "uncertain";
 
   return (
-    <div className="page">
-      <PageHead title="Nearby" subtitle="Your device location is used only after you share it or start visible tracking." />
+    <div className="page nearby-page">
+      <PageHead title="Nearby" subtitle="Use your device location for a local address, weather, or nearby places." />
 
-      <section className="panel stack">
-        <h2><MapPin size={18} /> Your position</h2>
+      <section className="panel nearby-location-panel">
+        <div className="nearby-section-heading">
+          <div>
+            <h2><MapPin size={18} /> Your location</h2>
+            <p className="small muted">Address and place searches request a fresh fix. Weather uses your latest current fix.</p>
+          </div>
+          <span className={`status-pill ${!positionIsCurrent && device.coords ? "not_ready" : positionIsCurrent && locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "approximate" : positionIsCurrent ? "ready" : ""}`} role="status">
+            {positionIsCurrent
+              ? locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? `Approximate · ±${formatDistance(Math.round(locationAccuracyMeters))}` : `Current · ±${formatDistance(Math.round(locationAccuracyMeters))}`
+              : device.coords ? "Last fix · stale" : "Not shared"}
+          </span>
+        </div>
         {device.error && <Notice tone="error">{device.error}</Notice>}
-        {device.coords ? (
-          <div className="stack">
-            <div className="row wrap">
-              <span>
-                {positionIsCurrent
-                  ? locationAccuracyMeters > 1000 ? "Approximate current device reading" : "Current device reading"
-                  : "Last known (stale)"}: {device.coords.latitude.toFixed(6)}, {device.coords.longitude.toFixed(6)}
-                <span className="muted small"> · ±{Math.round(device.coords.accuracy)} m · {new Date(device.coords.timestamp).toLocaleString()}</span>
-                {device.coords.speed !== undefined && <span className="muted small"> · {(device.coords.speed * 3.6).toFixed(1)} km/h</span>}
-                {device.coords.heading !== undefined && <span className="muted small"> · heading {Math.round(device.coords.heading)}°</span>}
-                {device.coords.altitude !== undefined && <span className="muted small"> · altitude {Math.round(device.coords.altitude)} m</span>}
-              </span>
-              <span className="grow" />
-              <button className="btn ghost sm" onClick={() => void device.request()} disabled={device.loading}>{device.loading ? <Spinner label="Updating" /> : "Update once"}</button>
-              <button className="btn ghost sm" onClick={() => { device.clear(); setPlace(null); setWeather(null); setForecast(null); setNearby(null); }}>Forget location and history</button>
-            </div>
-            {device.trackingState === "active" && (
-              <div className="small muted" role="status">
-                Movement estimate: {movementLabel}; about {formatDistance(Math.round(device.distanceTravelledMeters))} recorded since tracking started.
-                This uses location changes only, not activity or motion sensors.
+        <div className="nearby-location-grid">
+          <div className="nearby-reading">
+            {device.coords ? (
+              <>
+                <p className="nearby-reading-label">
+                  {positionIsCurrent
+                    ? locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "Approximate device location" : "Current device location"
+                    : "Last known location"}
+                </p>
+                <strong className="nearby-coordinates">
+                  {device.coords.latitude.toFixed(6)}, {device.coords.longitude.toFixed(6)}
+                </strong>
+                <dl className="nearby-facts">
+                  <div><dt>Accuracy</dt><dd>±{formatDistance(Math.round(locationAccuracyMeters))}</dd></div>
+                  <div><dt>Updated</dt><dd>{new Date(device.coords.timestamp).toLocaleString()}</dd></div>
+                  {positionIsCurrent && device.coords.speed !== undefined && <div><dt>Reported speed</dt><dd>{(device.coords.speed * 3.6).toFixed(1)} km/h</dd></div>}
+                  {positionIsCurrent && device.coords.heading !== undefined && <div><dt>Direction of travel</dt><dd>{Math.round(device.coords.heading)}°</dd></div>}
+                  {device.coords.altitude !== undefined && <div><dt>Altitude</dt><dd>{Math.round(device.coords.altitude)} m</dd></div>}
+                </dl>
+                <div className="nearby-action-row">
+                  <button className="btn primary" onClick={() => void device.request()} disabled={device.loading}>
+                    <RefreshCw size={16} /> {device.loading ? <Spinner label="Updating location" /> : "Update location"}
+                  </button>
+                  <button className="btn danger-outline" onClick={forgetLocation}>
+                    <Trash2 size={16} /> Forget location & history
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="nearby-no-location">
+                <div className="empty-icon"><LocateFixed size={24} /></div>
+                <div>
+                  <strong>No location shared yet</strong>
+                  <p className="small muted">Share a one-time fix to see local information. Your browser or device will ask for permission.</p>
+                </div>
+                <button className="btn primary" onClick={() => void device.request()} disabled={device.loading}>
+                  <MapPin size={16} /> {device.loading ? <Spinner label="Finding location" /> : "Share location once"}
+                </button>
               </div>
             )}
-            {device.history.length > 0 && (
-              <details>
-                <summary>Recent location history ({device.history.length} fixes; kept in this tab only)</summary>
-                <ul className="places">
-                  {device.history.slice(0, 10).map((entry, index) => (
-                    <li key={`${entry.timestamp}-${entry.latitude}-${entry.longitude}-${index}`}>
-                      <div><strong>{new Date(entry.timestamp).toLocaleTimeString()}</strong> · {entry.latitude.toFixed(6)}, {entry.longitude.toFixed(6)}</div>
-                      <div className="small muted">
-                        ±{Math.round(entry.accuracy)} m · {entry.confidence} confidence · {entry.movement} · {entry.source}
-                        {entry.speed !== undefined ? ` · ${(entry.speed * 3.6).toFixed(1)} km/h` : ""}
-                        {entry.heading !== undefined ? ` · heading ${Math.round(entry.heading)}°` : ""}
-                        {entry.altitude !== undefined ? ` · altitude ${Math.round(entry.altitude)} m` : ""}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
           </div>
-        ) : (
-          <div className="row wrap">
-            <p className="muted grow">Share your device location to enable the tools below. It stays in this tab’s memory and is never saved.</p>
-            <button className="btn primary" onClick={() => void device.request()} disabled={device.loading}>{device.loading ? <Spinner label="Locating" /> : "Share location once"}</button>
+
+          <div className="nearby-control-stack">
+            <section className="nearby-control-card" aria-labelledby="nearby-tracking-title">
+              <div className="nearby-control-heading">
+                <div><h3 id="nearby-tracking-title">Location tracking</h3><p className="small muted">Updates while tracking is active; it does not continuously send coordinates to chat.</p></div>
+                <span className={`status-pill ${device.trackingState === "active" ? "ready" : device.trackingState === "starting" ? "s-pending" : ""}`} role="status">
+                  {device.trackingState === "active" ? device.trackingMode === "background" ? "Background tracking" : "Tracking" : device.trackingState === "starting" ? "Starting" : device.trackingState === "paused" ? "Paused" : "Off"}
+                </span>
+              </div>
+              <div className="nearby-action-row">
+                {device.trackingState === "active" ? (
+                  <button className="btn" onClick={device.pauseTracking}><Pause size={16} /> Pause tracking</button>
+                ) : device.trackingState === "starting" ? (
+                  <button className="btn" disabled><Spinner label="Starting tracking" /></button>
+                ) : (
+                  <button className="btn primary" onClick={device.startTracking} disabled={device.permission === "denied"}>
+                    <Play size={16} /> {device.trackingState === "paused" ? "Resume tracking" : "Start tracking"}
+                  </button>
+                )}
+                {device.trackingState !== "off" && device.trackingState !== "starting" && (
+                  <button className="btn danger-outline" onClick={device.stopTracking}><Square size={15} /> Stop tracking</button>
+                )}
+              </div>
+              <label className="nearby-option">
+                <input type="checkbox" checked={device.alwaysShareLocation} onChange={() => void toggleAlwaysShareLocation()} disabled={device.loading} />
+                <span><strong>Include location in every chat</strong><small>When enabled, a fresh location is attached to each message. Turn this off at any time.</small></span>
+              </label>
+              {device.trackingNotice && <Notice tone="warn">{device.trackingNotice}</Notice>}
+            </section>
+
+            <section className="nearby-control-card" aria-labelledby="nearby-motion-title">
+              <div className="nearby-control-heading">
+                <div><h3 id="nearby-motion-title"><Activity size={17} /> Movement sensors</h3><p className="small muted">Optional estimates from supported device sensors.</p></div>
+                <span className={`status-pill ${device.motionState === "active" ? "ready" : device.motionState === "unavailable" ? "not_ready" : ""}`}>
+                  {device.motionSupported === false ? `Unavailable · ${device.deviceFormFactor}` : device.motionState === "active" ? "On" : device.motionState}
+                </span>
+              </div>
+              {device.motionSupported === false && device.motionState !== "active" && device.motionState !== "starting" ? (
+                <p className="small muted">Motion sensors are unavailable on this device. Location tracking can still estimate movement from fresh GPS fixes.</p>
+              ) : <div className="nearby-action-row">
+                {device.motionState === "active" || device.motionState === "starting" ? (
+                  <button className="btn" onClick={device.stopMotionMonitoring}><Pause size={16} /> Disable sensors</button>
+                ) : (
+                  <button className="btn" onClick={() => void device.startMotionMonitoring()}>
+                    <Activity size={16} /> {device.motionState === "paused" ? "Resume sensors" : "Enable sensors"}
+                  </button>
+                )}
+              </div>}
+              <label className="nearby-option">
+                <input type="checkbox" checked={device.shareMotionTelemetry} onChange={(event) => device.setShareMotionTelemetry(event.target.checked)} />
+                <span><strong>Share sensor estimates with chat</strong><small>Off by default. Shares activity, orientation and heading when available; raw acceleration stays on this device.</small></span>
+              </label>
+              {device.motionError && <Notice tone="error">{device.motionError}</Notice>}
+              {device.coords && device.trackingState === "active" && (
+                <p className="nearby-live-status" role="status">
+                  GPS estimate: {device.isCurrent ? device.coords.movementState : "uncertain"} · {formatDistance(Math.round(device.distanceTravelledMeters))} recorded since tracking began
+                  {device.isCurrent && device.coords.speed !== undefined && device.coords.accuracy <= 100 ? ` · ${(device.coords.speed * 3.6).toFixed(1)} km/h` : ""}
+                  {device.motionState === "active" && device.activityEstimate !== "UNKNOWN" ? ` · Sensor estimate: ${device.activityEstimate.toLowerCase().replaceAll("_", " ")}` : ""}
+                </p>
+              )}
+            </section>
           </div>
-        )}
+        </div>
+
         {device.coords && locationAccuracyMeters > 1000 && (
           <Notice tone="warn">
-            The browser reports location uncertainty of about ±{formatDistance(Math.round(locationAccuracyMeters))}. This is approximate, not a precise GPS fix. Weather may be for a nearby area; place lookups are blocked when this uncertainty is too large for the requested result. Check your operating system and browser location settings for precise location access.
+            This fix is approximate (±{formatDistance(Math.round(locationAccuracyMeters))}), not a precise GPS reading. Address and nearby-place lookups require accuracy within 100 m; weather can still use this approximate position. Check your browser or device location settings for more precision.
           </Notice>
         )}
-        <div className="row wrap">
-          <span className="small muted">Permission: {device.permission} · Tracking: {device.trackingState} · Always share in chat: {device.alwaysShareLocation ? "on" : "off"}</span>
+        <div className="nearby-secondary-controls">
+          <span className="small muted">Device permission: {device.permission}</span>
           <span className="grow" />
-          {device.trackingState === "active" ? (
-            <button className="btn ghost sm" onClick={device.pauseTracking}>Pause tracking</button>
-          ) : (
-            <button className="btn ghost sm" onClick={device.startTracking} disabled={device.permission === "denied"}>
-              {device.trackingState === "paused" ? "Resume tracking" : "Start foreground tracking"}
-            </button>
-          )}
-          {device.trackingState !== "off" && <button className="btn ghost sm" onClick={device.stopTracking}>Stop tracking</button>}
-          <button className="btn ghost sm" onClick={device.clearHistory} disabled={!device.history.length}>Delete history</button>
+          {device.history.length > 0 && <button className="btn ghost sm" onClick={device.clearHistory}><Trash2 size={14} /> Delete history</button>}
+          {nativeApp && device.permission === "denied" && <button className="btn ghost sm" onClick={() => void openLocationSettings()}>Open device settings</button>}
         </div>
-        <div className="row wrap">
-          <span className="small muted">
-            Motion hint: {device.motionState === "active"
-              ? device.motionSignal === "motion_detected"
-                ? "movement detected"
-                : device.motionSignal === "no_significant_motion"
-                  ? "no significant motion reported"
-                  : "uncertain"
-              : device.motionState}
-          </span>
-          <span className="grow" />
-          {device.motionState === "active" || device.motionState === "starting" ? (
-            <button className="btn ghost sm" onClick={device.stopMotionMonitoring}>Disable motion sensing</button>
-          ) : (
-            <button className="btn ghost sm" onClick={() => void device.startMotionMonitoring()}>
-              {device.motionState === "paused" ? "Resume motion sensing" : device.motionState === "unavailable" ? "Try motion sensing again" : "Enable motion sensing"}
-            </button>
-          )}
-        </div>
-        {device.motionError && <Notice tone="error">{device.motionError}</Notice>}
-        <div className="row wrap">
-          <span className="small muted">
-            Screen wake lock: {device.wakeLockActive ? "active" : device.wakeLockEnabled ? "enabled, reacquiring when visible" : "off"}
-          </span>
-          <span className="grow" />
-          <button className="btn ghost sm" onClick={() => void device.toggleScreenWakeLock()}>
-            {device.wakeLockEnabled ? "Turn off wake lock" : "Keep screen awake"}
-          </button>
-        </div>
-        {device.wakeLockError && <Notice tone="error">{device.wakeLockError}</Notice>}
-        <p className="small muted">Motion sensing is optional and starts only after you enable it; readings stay on this device and are never saved or sent. It reports only a rough motion hint—not walking, running, vehicle travel, direction, or proof that the device is stationary. Pausing when this tab is hidden may require you to resume it.</p>
-        {device.permission === "denied" && <p className="small muted">Location is unavailable until you allow it in browser site settings. This page cannot bypass that permission.</p>}
-        <p className="small muted">Tracking runs only while this tab is visible and resumes when it becomes visible again. Coordinates stay in memory and are sent with chat messages only while “Always share location” is enabled. Browser location may combine GPS, Wi-Fi, or cellular signals; the app cannot choose the source.</p>
+        {device.history.length > 0 && (
+          <details className="nearby-details">
+            <summary>Recent location history ({device.history.length}; stored in this tab)</summary>
+            <ul className="places">
+              {device.history.slice(0, 10).map((entry, index) => (
+                <li key={`${entry.timestamp}-${entry.latitude}-${entry.longitude}-${index}`}>
+                  <div><strong>{new Date(entry.timestamp).toLocaleTimeString()}</strong> · {entry.latitude.toFixed(6)}, {entry.longitude.toFixed(6)}</div>
+                  <div className="small muted">
+                    ±{Math.round(entry.accuracy)} m · {entry.confidence} confidence · {entry.movement} · {entry.source}
+                    {entry.speed !== undefined ? ` · ${(entry.speed * 3.6).toFixed(1)} km/h` : ""}
+                    {entry.heading !== undefined ? ` · direction ${Math.round(entry.heading)}°` : ""}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {device.permission === "denied" && (
+          <Notice tone="warn">Location permission is off. Allow access in {nativeApp ? "device app settings" : "browser site settings"} to use location-based features.</Notice>
+        )}
+        <details className="nearby-details">
+          <summary>About privacy and location accuracy</summary>
+          <div className="nearby-details-content">
+            <p>Location- or movement-dependent chat questions send one fresh fix with that message. Other chat messages include location only when “Include location in every chat” is enabled. Location is not continuously streamed to the AI or saved in conversation history.</p>
+            <p>{nativeApp
+              ? "Background tracking depends on operating-system permissions, notifications, and battery policy. It may stop after force-quit or system restrictions; foreground tracking is used when background access is unavailable."
+              : "Browser tracking pauses while this tab is hidden and resumes when it becomes visible. A screen wake lock cannot keep location active while the browser is in the background."}</p>
+            <p>Device location may combine GPS, Wi-Fi, or cellular signals; the app cannot choose the source. Address and nearby results are estimates, not proof of an exact position.</p>
+            {!nativeApp && <div className="row wrap">
+              <span className="small muted">Screen wake lock: {device.wakeLockActive ? "active" : device.wakeLockEnabled ? "enabled" : "off"}</span>
+              <button className="btn sm" onClick={() => void device.toggleScreenWakeLock()} disabled={!wakeLockSupported}>
+                {device.wakeLockEnabled ? "Turn off wake lock" : "Keep screen awake"}
+              </button>
+              {device.wakeLockError && <Notice tone="error">{device.wakeLockError}</Notice>}
+              {!wakeLockSupported && <span className="small muted">Not available in this browser.</span>}
+            </div>}
+          </div>
+        </details>
       </section>
 
       {!pos ? <EmptyState icon={<Compass size={28} />} title={device.coords ? "Your last location is stale" : "Share your location to begin"}>Update your device location to look up your area, the weather, or places nearby.</EmptyState> : (
@@ -169,15 +312,18 @@ export default function NearbyPage() {
           <section className="panel stack">
             <h2><CloudSun size={18} /> Weather</h2>
             <div className="row wrap">
-              <button className="btn" disabled={!!busy} onClick={() => { setWeather(null); void run<Weather>("weather", "/location/weather", pos, setWeather); }}>{busy === "weather" ? <Spinner /> : "Weather now"}</button>
-              <button className="btn" disabled={!!busy} onClick={() => { setForecast(null); void run<Forecast>("forecast", "/location/forecast", pos, setForecast); }}>{busy === "forecast" ? <Spinner /> : "Next 24 hours"}</button>
-              <button className="btn" disabled={!!busy || locationAccuracyMeters > geocodeAccuracyLimit} title={locationAccuracyMeters > geocodeAccuracyLimit ? `This lookup requires accuracy within ${formatDistance(geocodeAccuracyLimit)}.` : undefined} onClick={() => { setPlace(null); void run<Geocode>("place", "/location/reverse-geocode", { ...pos, precise: preciseLookup }, setPlace, geocodeAccuracyLimit); }}>{busy === "place" ? <Spinner /> : preciseLookup ? "Look up address" : "Name this area"}</button>
+              <button className="btn" disabled={!!busy} onClick={() => void run<Weather>("weather", "/location/weather", pos, setWeather)}>{busy === "weather" ? <Spinner label="Loading weather" /> : "Current weather"}</button>
+              <button className="btn" disabled={!!busy} onClick={() => void run<Forecast>("forecast", "/location/forecast", pos, setForecast)}>{busy === "forecast" ? <Spinner label="Loading forecast" /> : "24-hour forecast"}</button>
+              <button className="btn" disabled={!!busy} title={`A fresh device fix is requested; this lookup requires accuracy within ${formatDistance(geocodeAccuracyLimit)}.`} onClick={() => void run<Geocode>("place", "/location/reverse-geocode", { ...pos, precise: preciseLookup }, setPlace, geocodeAccuracyLimit)}>{busy === "place" ? <Spinner label="Finding address" /> : preciseLookup ? "Find address" : "Name this area"}</button>
             </div>
             <label className="check">
               <input type="checkbox" checked={preciseLookup} onChange={(event) => setPreciseLookup(event.target.checked)} />
               <span>Use precise address lookup (sends full coordinates to OpenStreetMap)</span>
             </label>
-            <p className="small muted">Area lookup rounds coordinates to about 1 km and requires location accuracy within 5 km. Precise address lookup requires accuracy within 100 m, sends full coordinates to public OpenStreetMap Nominatim, and may still return only an approximate place. Limits: 10 weather, 5 forecast and 5 location lookups per hour.</p>
+            <details className="nearby-details">
+              <summary>What gets shared and lookup limits</summary>
+              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 100 m, sends full coordinates to public OpenStreetMap Nominatim, and may still return only an approximate place. Limits: 10 weather, 5 forecast and 5 location lookups per hour.</p>
+            </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span><br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
             {weather && (
               <div className="result weather">
@@ -207,10 +353,9 @@ export default function NearbyPage() {
               </label>
               <button
                 className="btn primary"
-                disabled={!!busy || locationAccuracyMeters > Math.min(radius, MAX_NEARBY_ACCURACY_METERS)}
-                title={locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? `Nearby search requires location accuracy within ${formatDistance(MAX_NEARBY_ACCURACY_METERS)}.` : undefined}
+                disabled={!!busy}
+                title={`A fresh device fix is requested; nearby search requires accuracy within ${formatDistance(MAX_NEARBY_ACCURACY_METERS)}.`}
                 onClick={() => {
-                  setNearby(null);
                   void run<Nearby>("nearby", "/location/nearby", {
                     ...pos,
                     accuracy: device.coords?.accuracy,
@@ -219,17 +364,17 @@ export default function NearbyPage() {
                     radiusMeters: radius
                   }, setNearby, MAX_NEARBY_ACCURACY_METERS);
                 }}
-              >{busy === "nearby" ? <Spinner /> : "Find places"}</button>
+              >{busy === "nearby" ? <Spinner label="Searching places" /> : "Find places"}</button>
             </div>
-            <p className="small muted">
-              {nearbyProvider === "google_places"
-                ? "Google Places (Google Maps) is enabled. Your device coordinates are sent to Google when you search; this paid API requires billing. Google listings are shown live and not saved in chat history."
-                : nearbyProvider === "openstreetmap"
-                  ? "Uses the free public OpenStreetMap stack; coverage can be incomplete. No API key or billing is required."
-                  : "Nearby search provider status is unavailable."}
-              {" "}Searches need a fresh fix with device-reported accuracy within 100 m and are limited to 5 per hour. Results are ordered by straight-line distance; road distance may differ. Up to 20 matching places are returned.
-            </p>
-            {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">Search unavailable: this device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; the maximum allowed uncertainty is {formatDistance(MAX_NEARBY_ACCURACY_METERS)}. Enable precise location and update the fix.</p>}
+            {nearbyProvider === "google_places" ? (
+              <Notice tone="warn">Google Places is enabled. This paid provider may incur charges, and your coordinates are sent to Google when you search. Listings are live and are not saved in chat history.</Notice>
+            ) : nearbyProvider === "openstreetmap" ? (
+              <p className="small muted">Uses the free public OpenStreetMap service; coverage may be incomplete. No API key or billing is required.</p>
+            ) : (
+              <Notice tone="warn">Nearby provider status is unavailable. Try again later if a search fails.</Notice>
+            )}
+            <p className="small muted">Searches request a fresh fix with accuracy within 100 m and are limited to 5 per hour. Results are sorted by straight-line distance (road distance may differ); up to 20 places are shown.</p>
+            {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests a fresh fix and will continue only if it meets that limit.</p>}
             {nearby && (nearby.results.length === 0 ? <p className="muted">No named {nearby.category.toLowerCase()} found within {formatDistance(nearby.radiusMeters)}. Try a wider radius.</p> : (
               <ul className="places">
                 {nearby.results.map((p) => (
@@ -250,6 +395,9 @@ export default function NearbyPage() {
             {nearby && nearby.provider !== "google_places" && <p className="small muted">Directions open Google Maps and share that place’s coordinates with Google.</p>}
           </section>
         </div>
+      )}
+      {lookupCoordinates && (place || weather || forecast || nearby) && (
+        <p className="nearby-result-context" role="status">Results are for the location used at lookup. They clear when tracking reports movement beyond the location accuracy uncertainty (at least {CLEAR_RESULTS_AFTER_MOVEMENT_METERS} m).</p>
       )}
     </div>
   );

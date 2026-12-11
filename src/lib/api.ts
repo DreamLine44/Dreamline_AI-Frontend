@@ -1,4 +1,9 @@
-const BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").replace(/\/$/, "") || "/api/v1";
+import { Capacitor } from "@capacitor/core";
+
+const configuredBase = Capacitor.isNativePlatform()
+  ? (import.meta.env.VITE_NATIVE_API_BASE_URL as string | undefined)
+  : (import.meta.env.VITE_API_BASE_URL as string | undefined);
+const BASE = (configuredBase ?? "").replace(/\/$/, "") || "/api/v1";
 const TOKEN_KEY = "dreamline.token";
 
 export class ApiError extends Error {

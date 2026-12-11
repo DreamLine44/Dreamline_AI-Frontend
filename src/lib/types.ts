@@ -61,6 +61,7 @@ export interface Geocode {
   label: string;
   precision: "area" | "address";
   locality?: string;
+  administrativeArea?: string;
   street?: string;
   neighbourhood?: string;
   region?: string;
