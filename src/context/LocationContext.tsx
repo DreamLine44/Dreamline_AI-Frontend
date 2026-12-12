@@ -192,6 +192,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const [alwaysSharePreferenceLoadedFor, setAlwaysSharePreferenceLoadedFor] = useState<string | null>(null);
   const motionTelemetryPreferenceKey = `dreamline.motion.shareTelemetry.${user?.id ?? "unknown"}`;
   const [shareMotionTelemetry, setShareMotionTelemetry] = useState(false);
+  const [motionTelemetryPreferenceLoadedFor, setMotionTelemetryPreferenceLoadedFor] = useState<string | null>(null);
   const [history, setHistory] = useState<LocationHistoryEntry[]>([]);
   const [movement, setMovement] = useState<MovementState>("uncertain");
   const [distanceTravelledMeters, setDistanceTravelledMeters] = useState(0);
@@ -250,15 +251,19 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   }, [alwaysSharePreferenceKey]);
 
   useEffect(() => {
+    let enabled = false;
     try {
-      setShareMotionTelemetry(localStorage.getItem(motionTelemetryPreferenceKey) === "true");
+      enabled = localStorage.getItem(motionTelemetryPreferenceKey) === "true";
     } catch {
-      setShareMotionTelemetry(false);
+      enabled = false;
     }
+    setShareMotionTelemetry(enabled);
+    setMotionTelemetryPreferenceLoadedFor(motionTelemetryPreferenceKey);
   }, [motionTelemetryPreferenceKey]);
 
   const setMotionTelemetryConsent = useCallback((enabled: boolean) => {
     setShareMotionTelemetry(enabled);
+    setMotionTelemetryPreferenceLoadedFor(motionTelemetryPreferenceKey);
     try {
       if (enabled) localStorage.setItem(motionTelemetryPreferenceKey, "true");
       else localStorage.removeItem(motionTelemetryPreferenceKey);
@@ -980,6 +985,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const enableAlwaysShareLocation = useCallback(() => {
     alwaysShareLocationRef.current = true;
     setAlwaysShareLocation(true);
+    setAlwaysSharePreferenceLoadedFor(alwaysSharePreferenceKey);
     try { localStorage.setItem(alwaysSharePreferenceKey, "true"); }
     catch { setError("Location sharing is on for this session, but the preference could not be saved."); }
     startTracking();
@@ -1002,6 +1008,8 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setError(null);
     clearHistory();
   }, [clearHistory, stopTracking]);
+  const currentAlwaysShareLocation = alwaysSharePreferenceLoadedFor === alwaysSharePreferenceKey && alwaysShareLocation;
+  const currentShareMotionTelemetry = motionTelemetryPreferenceLoadedFor === motionTelemetryPreferenceKey && shareMotionTelemetry;
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 15000);
@@ -1123,8 +1131,8 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     trackingState,
     trackingMode,
     trackingNotice,
-    alwaysShareLocation,
-    shareMotionTelemetry,
+    alwaysShareLocation: currentAlwaysShareLocation,
+    shareMotionTelemetry: currentShareMotionTelemetry,
     setShareMotionTelemetry: setMotionTelemetryConsent,
     history,
     movement,
@@ -1152,7 +1160,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     clear
   }), [
     coords, isCurrent, loading, error, permission, trackingState, trackingMode, trackingNotice,
-    alwaysShareLocation, shareMotionTelemetry, setMotionTelemetryConsent, history, movement,
+    currentAlwaysShareLocation, currentShareMotionTelemetry, setMotionTelemetryConsent, history, movement,
     distanceTravelledMeters, motionState, motionSupported, deviceFormFactor, motionSignal, motionError, request, startTracking,
     pauseTracking, stopTracking, enableAlwaysShareLocation, disableAlwaysShareLocation,
     startMotionMonitoring, stopMotionMonitoring, sensorReading, activityEstimate,

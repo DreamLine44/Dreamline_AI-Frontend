@@ -73,7 +73,13 @@ export default function NearbyPage() {
     const needsFreshFix = name === "place" || name === "nearby";
     setBusy(name);
     try {
-      const location = needsFreshFix ? await device.request() : device.coords;
+      const currentLocation = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : null;
+      const needsMoreAccurateFix = maximumAccuracyMeters !== undefined
+        && currentLocation !== null
+        && currentLocation.accuracy > maximumAccuracyMeters;
+      const location = needsFreshFix && (!currentLocation || needsMoreAccurateFix)
+        ? (await device.request()) ?? currentLocation
+        : currentLocation ?? device.coords;
       if (!location || !isLocationFresh(location.timestamp)) {
         toast.error("Update your device location before using nearby services.");
         return;
@@ -363,7 +369,7 @@ export default function NearbyPage() {
               <button
                 className="btn primary"
                 disabled={!!busy}
-                title={`A fresh device fix is requested; nearby search requires accuracy within ${formatDistance(MAX_NEARBY_ACCURACY_METERS)}.`}
+                title={`A current device fix is required; nearby search requires accuracy within ${formatDistance(MAX_NEARBY_ACCURACY_METERS)}.`}
                 onClick={() => {
                   void run<Nearby>("nearby", "/location/nearby", {
                     ...pos,
@@ -382,8 +388,8 @@ export default function NearbyPage() {
             ) : (
               <Notice tone="warn">Nearby provider status is unavailable. Try again later if a search fails.</Notice>
             )}
-            <p className="small muted">Searches request a fresh fix with accuracy within 100 m and are limited to 5 per hour. Results are sorted by straight-line distance (road distance may differ); up to 20 places are shown.</p>
-            {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests a fresh fix and will continue only if it meets that limit.</p>}
+            <p className="small muted">Searches use a current fix that meets the 100 m accuracy limit, otherwise request one. Searches are limited to 5 per hour. Results are sorted by straight-line distance (road distance may differ); up to 20 places are shown.</p>
+            {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests another fix and continues only if it meets that limit.</p>}
             {nearby && (nearby.results.length === 0 ? <p className="muted">No named {nearby.category.toLowerCase()} found within {formatDistance(nearby.radiusMeters)}. Try a wider radius.</p> : (
               <ul className="places">
                 {nearby.results.map((p) => (

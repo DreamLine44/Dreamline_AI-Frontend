@@ -195,7 +195,8 @@ export default function Chat() {
   const [cameraVision, setCameraVision] = useState<{ file: File; ocrText: string; capturedAt: string } | null>(null);
   const [research, setResearch] = useState(false);
   const [alwaysResearch, setAlwaysResearch] = useState(false);
-  const [alwaysResearchLoaded, setAlwaysResearchLoaded] = useState(false);
+  const [alwaysResearchLoadedFor, setAlwaysResearchLoadedFor] = useState<string | null>(null);
+  const persistentResearchEnabled = alwaysResearchLoadedFor === alwaysResearchPreferenceKey && alwaysResearch;
   const [researchMode, setResearchMode] = useState<"auto" | "search" | "extract">("auto");
   const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
   const [shareLocation, setShareLocation] = useState(false);
@@ -302,15 +303,15 @@ export default function Chat() {
   useEffect(() => {
     try { setAlwaysResearch(localStorage.getItem(alwaysResearchPreferenceKey) === "true"); }
     catch { setAlwaysResearch(false); }
-    setAlwaysResearchLoaded(true);
+    setAlwaysResearchLoadedFor(alwaysResearchPreferenceKey);
   }, [alwaysResearchPreferenceKey]);
   useEffect(() => {
-    if (!alwaysResearchLoaded) return;
+    if (alwaysResearchLoadedFor !== alwaysResearchPreferenceKey) return;
     try {
       if (alwaysResearch) localStorage.setItem(alwaysResearchPreferenceKey, "true");
       else localStorage.removeItem(alwaysResearchPreferenceKey);
     } catch { /* persistent research remains enabled for this session */ }
-  }, [alwaysResearch, alwaysResearchLoaded, alwaysResearchPreferenceKey]);
+  }, [alwaysResearch, alwaysResearchLoadedFor, alwaysResearchPreferenceKey]);
   useEffect(() => {
     let draft: { text?: unknown; researchMode?: unknown } = {};
     try {
@@ -558,7 +559,7 @@ export default function Chat() {
     const intent = voiceIntent(content);
     const asksResearch = Boolean(intent.researchMode);
     const researchEnabled = researchStatus?.enabled === true;
-    const shouldResearch = research || alwaysResearch || (asksResearch && researchEnabled);
+    const shouldResearch = research || persistentResearchEnabled || (asksResearch && researchEnabled);
     if (autoSend && asksResearch && !researchEnabled) {
       setText(content);
       toast.error("Web research is not configured; the transcript is available to send without live research.");
@@ -592,7 +593,7 @@ export default function Chat() {
       content,
       files: [],
       research: shouldResearch,
-      ...(shouldResearch && (alwaysResearch || (research && researchMode === "search"))
+      ...(shouldResearch && (persistentResearchEnabled || (research && researchMode === "search"))
         ? { researchMode: "search" as const }
         : shouldResearch && intent.researchMode ? { researchMode: intent.researchMode } : {}),
       coords: coords ? locationContextFor(coords) : null,
@@ -623,18 +624,20 @@ export default function Chat() {
       const shouldShareLocation = shareLocation || device.alwaysShareLocation || isLocationQuestion(content);
       let sharedCoordinates: LocationFix | null = null;
       if (shouldShareLocation) {
-        sharedCoordinates = await device.request();
+        const currentLocation = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : null;
+        sharedCoordinates = currentLocation
+          ? currentLocation
+          : await device.request();
         if (!sharedCoordinates) {
-          toast.error(device.error ?? "Could not refresh your location. The message was not sent.");
-          return;
+          toast.info("Your message will be sent without location because a current device fix is unavailable. The assistant may ask you to share one.");
         }
       }
       stopSpeaking();
       const turn: Turn = {
         content: content || "Please analyze the attached file(s).",
         files,
-        research: research || alwaysResearch,
-        ...(alwaysResearch
+        research: research || persistentResearchEnabled,
+        ...(persistentResearchEnabled
           ? { researchMode: "search" as const }
           : research && researchMode !== "auto" ? { researchMode } : {}),
         coords: sharedCoordinates ? locationContextFor(sharedCoordinates) : null,
@@ -675,7 +678,7 @@ export default function Chat() {
     if (coords) setShareLocation(true); else toast.error(device.error ?? "Could not get your location.");
   }
 
-  async function runTurn(turn: Turn, retryKey?: string) {
+  async function runTurn(turn: Turn, retryKey?: string): Promise<TurnDone | null> {
     stopSpeaking();
     const stamp = Date.now();
     const botKey = `a-${stamp}`;
@@ -700,6 +703,7 @@ export default function Chat() {
     abortRef.current = ctrl;
     const patch = (fn: (m: UiMessage) => UiMessage) => setMessages((prev) => prev.map((m) => (m.key === botKey ? fn(m) : m)));
     let answer = "";
+    let completedTurn: TurnDone | null = null;
 
     try {
       let conversationId = id;
@@ -758,13 +762,16 @@ export default function Chat() {
           if (voiceTurnActive()) setVoiceStatus("using_tool");
         } else if (event.type === "done") {
           const done = event.response as TurnDone;
+          completedTurn = done;
           if (!answer && done.result?.text) answer = done.result.text;
           const visibleAnswer = done.result?.transient ? answer : done.assistantMessage?.content ?? answer;
           if (done.userMessage?.id) {
             setMessages((prev) => prev.map((m) => m.key === userKeyToPersist ? { ...m, key: done.userMessage.id } : m));
           }
           patch((m) => ({ ...m, key: done.assistantMessage?.id ?? m.key, content: visibleAnswer, state: undefined, meta: done.result }));
-          if (prefs.autoSpeak && (!turn.voiceCall || voiceCallActiveRef.current)) speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
+          if (prefs.autoSpeak && (!turn.voiceCall || voiceCallActiveRef.current)) {
+            speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
+          }
           else if (voiceTurnActive()) setVoiceStatus("idle");
           chats.touch(done.conversation);
           if (done.conversation) setThreadConv(done.conversation);
@@ -791,6 +798,7 @@ export default function Chat() {
       if (abortRef.current === ctrl) abortRef.current = null;
       inputRef.current?.focus();
     }
+    return completedTurn;
   }
 
   async function editMessage(messageId: string, content: string) {
@@ -842,7 +850,7 @@ export default function Chat() {
         setCameraVision((current) => current?.file === f ? null : current);
       }}
       research={research} setResearch={setResearch} canResearch={researchStatus?.enabled === true}
-      alwaysResearch={alwaysResearch} setAlwaysResearch={setAlwaysResearch}
+      alwaysResearch={persistentResearchEnabled} alwaysResearchReady={alwaysResearchLoadedFor === alwaysResearchPreferenceKey} setAlwaysResearch={setAlwaysResearch}
       location={shareLocation} locating={device.loading} toggleLocation={() => void toggleLocation()}
       alwaysLocation={device.alwaysShareLocation} toggleAlwaysLocation={() => void toggleAlwaysLocation()}
       speechLanguage={prefs.voiceLanguage} recognitionMode={prefs.recognitionMode} autoSendVoice={prefs.autoSendVoice}
