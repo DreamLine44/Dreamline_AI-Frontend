@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, CloudSun, Compass, ExternalLink, LocateFixed, MapPin, Navigation, Pause, Play, RefreshCw, Square, Store, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { formatDistance } from "../lib/format";
@@ -15,6 +15,16 @@ const CATEGORIES: [string, string][] = [
 const RADII = [500, 1000, 2000, 5000];
 const MAX_NEARBY_ACCURACY_METERS = 100;
 const CLEAR_RESULTS_AFTER_MOVEMENT_METERS = 100;
+
+function providerLabel(provider: string) {
+  return ({
+    geoapify: "Geoapify",
+    locationiq: "LocationIQ",
+    tomtom: "TomTom",
+    google_places: "Google Places",
+    openstreetmap: "OpenStreetMap"
+  } as Record<string, string>)[provider] ?? "configured provider";
+}
 
 function distanceBetweenCoordinates(
   first: { latitude: number; longitude: number },
@@ -45,10 +55,12 @@ export default function NearbyPage() {
   const [weather, setWeather] = useState<Weather | null>(null);
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [nearby, setNearby] = useState<Nearby | null>(null);
-  const [nearbyProvider, setNearbyProvider] = useState<"google_places" | "openstreetmap" | null>(null);
+  const [nearbyProvider, setNearbyProvider] = useState<string>("unconfigured");
+  const [locationIqNearbyDisabled, setLocationIqNearbyDisabled] = useState(false);
+  const nearbyRequestGeneration = useRef(0);
   const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
   const [category, setCategory] = useState("pharmacy");
-  const [radius, setRadius] = useState(2000);
+  const [radius, setRadius] = useState(1000);
   const [preciseLookup, setPreciseLookup] = useState(false);
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
   const locationAccuracyMeters = device.coords?.accuracy ?? Infinity;
@@ -63,25 +75,37 @@ export default function NearbyPage() {
 
   useEffect(() => {
     let active = true;
-    api<{ provider: "google_places" | "openstreetmap" }>("/location/nearby-provider")
-      .then(({ provider }) => { if (active) setNearbyProvider(provider); })
-      .catch(() => { if (active) setNearbyProvider(null); });
+    api<{
+      nearby?: { provider?: string; providers?: Array<{ id: string; configured: boolean }> };
+      reverseGeocoding?: { providers?: Array<{ id: string; configured: boolean }> };
+    }>("/location/providers")
+      .then(({ nearby: nearbyStatus, reverseGeocoding }) => {
+        if (!active) return;
+        setNearbyProvider(nearbyStatus?.provider ?? "unconfigured");
+        const nearbyLocationIqEnabled = nearbyStatus?.providers?.some(
+          (provider) => provider.id === "locationiq" && provider.configured
+        ) ?? false;
+        const locationIqReverseConfigured = reverseGeocoding?.providers?.some(
+          (provider) => provider.id === "locationiq" && provider.configured
+        ) ?? false;
+        setLocationIqNearbyDisabled(locationIqReverseConfigured && !nearbyLocationIqEnabled);
+      })
+      .catch(() => { if (active) setNearbyProvider("unconfigured"); });
     return () => { active = false; };
   }, []);
 
   async function run<T>(name: string, path: string, body: object, set: (v: T) => void, maximumAccuracyMeters?: number) {
     const needsFreshFix = name === "place" || name === "nearby";
+    const requestGeneration = name === "nearby" ? ++nearbyRequestGeneration.current : null;
     setBusy(name);
+    if (name === "nearby") setNearby(null);
     try {
       const currentLocation = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : null;
-      const needsMoreAccurateFix = maximumAccuracyMeters !== undefined
-        && currentLocation !== null
-        && currentLocation.accuracy > maximumAccuracyMeters;
-      const location = needsFreshFix && (!currentLocation || needsMoreAccurateFix)
-        ? (await device.request()) ?? currentLocation
+      const location = needsFreshFix
+        ? await device.request()
         : currentLocation ?? device.coords;
       if (!location || !isLocationFresh(location.timestamp)) {
-        toast.error("Update your device location before using nearby services.");
+        toast.error(device.error ?? "Could not obtain a fresh device location. Update your location and try again.");
         return;
       }
       if (maximumAccuracyMeters !== undefined && location.accuracy > maximumAccuracyMeters) {
@@ -99,6 +123,7 @@ export default function NearbyPage() {
           }
         : body;
       const result = await api<T>(path, { method: "POST", body: requestBody });
+      if (requestGeneration !== null && requestGeneration !== nearbyRequestGeneration.current) return;
       if (lookupCoordinates && movedBeyondReliableThreshold(lookupCoordinates, location)) {
         setPlace(null);
         setWeather(null);
@@ -108,12 +133,22 @@ export default function NearbyPage() {
       set(result);
       setLookupCoordinates({ latitude: location.latitude, longitude: location.longitude, accuracy: location.accuracy });
     }
-    catch (e) { toast.error(e instanceof ApiError ? e.message : "That request failed."); }
-    finally { setBusy(null); }
+    catch (e) {
+      if (requestGeneration === null || requestGeneration === nearbyRequestGeneration.current) {
+        toast.error(e instanceof ApiError ? e.message : "That request failed.");
+      }
+    }
+    finally {
+      if (requestGeneration === null || requestGeneration === nearbyRequestGeneration.current) {
+        setBusy(null);
+      }
+    }
   }
   useEffect(() => {
     if (!lookupCoordinates || !device.coords) return;
     if (!movedBeyondReliableThreshold(lookupCoordinates, device.coords)) return;
+    nearbyRequestGeneration.current++;
+    setBusy(null);
     setPlace(null);
     setWeather(null);
     setForecast(null);
@@ -133,7 +168,16 @@ export default function NearbyPage() {
     if (location) device.enableAlwaysShareLocation();
     else toast.error(device.error ?? "Could not enable location sharing.");
   }
+  function toggleAutoResearchSurroundings() {
+    if (!device.alwaysShareLocation) {
+      toast.error("Enable continuous location sharing before automatically researching surroundings.");
+      return;
+    }
+    device.setAutoResearchSurroundings(!device.autoResearchSurroundings);
+  }
   function forgetLocation() {
+    nearbyRequestGeneration.current++;
+    setBusy(null);
     device.clear();
     setPlace(null);
     setWeather(null);
@@ -230,6 +274,39 @@ export default function NearbyPage() {
                 <input type="checkbox" checked={device.alwaysShareLocation} onChange={() => void toggleAlwaysShareLocation()} disabled={device.loading} />
                 <span><strong>Include location in every chat</strong><small>When enabled, a fresh location is attached to each message. Turn this off at any time.</small></span>
               </label>
+              <label className="nearby-option">
+                <input
+                  type="checkbox"
+                  checked={device.autoResearchSurroundings}
+                  onChange={toggleAutoResearchSurroundings}
+                  disabled={!device.alwaysShareLocation}
+                />
+                <span><strong>Automatically research surroundings</strong><small>Off by default. With continuous sharing enabled, searches mapped places within 5 km after a fresh fix, at most once every 15 minutes. Results stay in this app for up to 10 minutes and may be reused for a nearby chat question.</small></span>
+              </label>
+              {device.autoResearchSurroundings && (
+                <p className="small muted" role="status">
+                  {device.surroundingsState === "searching" ? "Researching mapped places around your current location…" :
+                    device.surroundingsState === "ready" ? `Surroundings updated ${device.surroundings?.retrievedAt ? new Date(device.surroundings.retrievedAt).toLocaleTimeString() : "recently"}.` :
+                      device.surroundingsState === "error" ? device.surroundingsError ?? "Surroundings research is unavailable." :
+                        "Waiting for a fresh, accurate location fix."}
+                </p>
+              )}
+              {device.surroundingsError && <Notice tone="warn">{device.surroundingsError}</Notice>}
+              {device.autoResearchSurroundings && device.surroundings && (
+                <div className="small muted">
+                  <strong>Mapped places in your surroundings</strong>
+                  {device.surroundings.results.length ? (
+                    <ul>
+                      {device.surroundings.results.slice(0, 8).map((item) => (
+                        <li key={`${item.name}:${item.coordinates.latitude}:${item.coordinates.longitude}`}>
+                          {item.name} · {formatDistance(item.distanceMeters)}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p>No mapped places were returned for this search area.</p>}
+                  <a href={device.surroundings.attributionUrl} target="_blank" rel="noopener noreferrer">{device.surroundings.attribution}</a>
+                </div>
+              )}
               {device.trackingNotice && <Notice tone="warn">{device.trackingNotice}</Notice>}
             </section>
 
@@ -333,11 +410,11 @@ export default function NearbyPage() {
             </div>
             <label className="check">
               <input type="checkbox" checked={preciseLookup} onChange={(event) => setPreciseLookup(event.target.checked)} />
-              <span>Use precise address lookup (sends full coordinates to OpenStreetMap)</span>
+              <span>Use precise address lookup (sends full coordinates to configured geocoding providers until one returns an address)</span>
             </label>
             <details className="nearby-details">
               <summary>What gets shared and lookup limits</summary>
-              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 100 m, sends full coordinates to public OpenStreetMap Nominatim, and may still return only an approximate place. Limits: 10 weather, 5 forecast and 5 location lookups per hour.</p>
+              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 100 m, sends full coordinates to the configured location providers as needed, and may still return only an approximate place.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span><br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
             {weather && (
@@ -346,14 +423,18 @@ export default function NearbyPage() {
                 <div><strong>{weather.location}</strong><div className="muted">{weather.condition}</div>
                   <div className="small muted">Feels like {Math.round(weather.feelsLikeC)}°C · Humidity {weather.humidityPercent}% · Wind {(weather.windSpeedMetersPerSecond * 3.6).toFixed(0)} km/h</div>
                   <div className="small muted">Observed {new Date(weather.observedAt).toLocaleString()}</div></div>
+                {weather.attribution && <div className="small muted">{weather.attribution}</div>}
               </div>
             )}
             {forecast && (
-              <ul className="forecast">
-                {forecast.periods.map((p) => (
-                  <li key={p.at}><span className="small muted">{new Date(p.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span><strong>{Math.round(p.temperatureC)}°</strong><span className="small">{p.condition}</span></li>
-                ))}
-              </ul>
+              <>
+                {forecast.attribution && <div className="small muted">{forecast.attribution}</div>}
+                <ul className="forecast">
+                  {forecast.periods.map((p) => (
+                    <li key={p.at}><span className="small muted">{new Date(p.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span><strong>{Math.round(p.temperatureC)}°</strong><span className="small">{p.condition}</span></li>
+                  ))}
+                </ul>
+              </>
             )}
           </section>
 
@@ -361,10 +442,10 @@ export default function NearbyPage() {
             <h2><Store size={18} /> Places nearby</h2>
             <div className="row wrap">
               <label className="field inline">Looking for
-                <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>{CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                <select className="select" value={category} onChange={(e) => { nearbyRequestGeneration.current++; setBusy(null); setCategory(e.target.value); setNearby(null); }}>{CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
               </label>
               <label className="field inline">Within
-                <select className="select" value={radius} onChange={(e) => setRadius(Number(e.target.value))}>{RADII.map((r) => <option key={r} value={r}>{formatDistance(r)}</option>)}</select>
+                <select className="select" value={radius} onChange={(e) => { nearbyRequestGeneration.current++; setBusy(null); setRadius(Number(e.target.value)); setNearby(null); }}>{RADII.map((r) => <option key={r} value={r}>{formatDistance(r)}</option>)}</select>
               </label>
               <button
                 className="btn primary"
@@ -382,15 +463,16 @@ export default function NearbyPage() {
               >{busy === "nearby" ? <Spinner label="Searching places" /> : "Find places"}</button>
             </div>
             {nearbyProvider === "google_places" ? (
-              <Notice tone="warn">Google Places is enabled. This paid provider may incur charges, and your coordinates are sent to Google when you search. Listings are live and are not saved in chat history.</Notice>
-            ) : nearbyProvider === "openstreetmap" ? (
-              <p className="small muted">Uses the free public OpenStreetMap service; coverage may be incomplete. No API key or billing is required.</p>
+              <Notice tone="warn">Google Places may incur charges. Coordinates are sent to Google when it handles a nearby search, after earlier configured providers if available. Google listings are live and are not saved in chat history.</Notice>
+            ) : nearbyProvider === "unconfigured" ? (
+              <Notice tone="warn">No live places provider is configured. Add a Geoapify or TomTom key on the server to enable nearby searches.</Notice>
             ) : (
-              <Notice tone="warn">Nearby provider status is unavailable. Try again later if a search fails.</Notice>
+              <p className="small muted">Configured provider order begins with {providerLabel(nearbyProvider)}; when its account/key is configured, eligible later providers are tried on failure or empty results. Provider data coverage varies by region.</p>
             )}
-            <p className="small muted">Searches use a current fix that meets the 100 m accuracy limit, otherwise request one. Searches are limited to 5 per hour. Results are sorted by straight-line distance (road distance may differ); up to 20 places are shown.</p>
+            {locationIqNearbyDisabled && <Notice tone="warn">LocationIQ is configured for reverse geocoding, but its Nearby/POI service is not enabled. Its published Free plan does not list Nearby access; it will stay out of place searches unless your account confirms entitlement and `LOCATIONIQ_NEARBY_ENABLED=true` is set on the server.</Notice>}
+            <p className="small muted">Searches require a fresh device fix accurate to ±100 m or better. Per-account hourly limits depend on configured providers; results are sorted by straight-line distance (road distance may differ), up to 20 places. A sparse first search may automatically expand from 1 km to 3 km.</p>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests another fix and continues only if it meets that limit.</p>}
-            {nearby && (nearby.results.length === 0 ? <p className="muted">No named {nearby.category.toLowerCase()} found within {formatDistance(nearby.radiusMeters)}. Try a wider radius.</p> : (
+            {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {providerLabel(nearby.provider ?? "unknown")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
               <ul className="places">
                 {nearby.results.map((p) => (
                   <li key={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl}>
@@ -398,7 +480,7 @@ export default function NearbyPage() {
                     <div className="small muted">{[p.address, p.openingHours, p.phone].filter(Boolean).join(" · ")}</div>
                     <div className="row small">
                       <a href={p.directionsUrl} target="_blank" rel="noopener noreferrer"><Navigation size={13} /> Directions</a>
-                      <a href={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> {nearby.provider === "google_places" ? "Google Maps" : "Map"}</a>
+                      <a href={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Map</a>
                       {p.website && <a href={p.website} target="_blank" rel="noopener noreferrer nofollow"><ExternalLink size={13} /> Website</a>}
                     </div>
                   </li>
@@ -407,7 +489,7 @@ export default function NearbyPage() {
             ))}
             {nearby && <a className="small" href={nearby.attributionUrl} target="_blank" rel="noopener noreferrer">{nearby.attribution}</a>}
             {nearby?.retrievedAt && <p className="small muted">Retrieved {new Date(nearby.retrievedAt).toLocaleString()}.</p>}
-            {nearby && nearby.provider !== "google_places" && <p className="small muted">Directions open Google Maps and share that place’s coordinates with Google.</p>}
+            {nearby && <p className="small muted">Opening directions may share the selected place coordinates with Google Maps.</p>}
           </section>
         </div>
       )}

@@ -621,13 +621,14 @@ export default function Chat() {
     sendLockRef.current = true;
     let turnStarted = false;
     try {
-      const shouldShareLocation = shareLocation || device.alwaysShareLocation || isLocationQuestion(content);
+      const locationQuestion = isLocationQuestion(content);
+      const shouldShareLocation = shareLocation || device.alwaysShareLocation || locationQuestion;
       let sharedCoordinates: LocationFix | null = null;
       if (shouldShareLocation) {
         const currentLocation = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : null;
-        sharedCoordinates = currentLocation
-          ? currentLocation
-          : await device.request();
+        sharedCoordinates = locationQuestion || !currentLocation
+          ? await device.request()
+          : currentLocation;
         if (!sharedCoordinates) {
           toast.info("Your message will be sent without location because a current device fix is unavailable. The assistant may ask you to share one.");
         }
@@ -724,10 +725,12 @@ export default function Chat() {
       }
 
       let init;
+      const reuseNearbyContext = device.autoResearchSurroundings;
       if (turn.files.length) {
         const form = new FormData();
         form.append("content", turn.content);
         form.append("confirmProviderProcessing", "true");
+        form.append("reuseNearbyContext", String(reuseNearbyContext));
         if (retryMessageId) form.append("retryMessageId", retryMessageId);
         if (turn.research) form.append("research", "true");
         if (turn.research && turn.researchMode) form.append("researchMode", turn.researchMode);
@@ -743,6 +746,7 @@ export default function Chat() {
           ...(retryMessageId ? { retryMessageId } : {}),
           ...(turn.research ? { research: true } : {}),
           ...(turn.research && turn.researchMode ? { researchMode: turn.researchMode } : {}),
+          reuseNearbyContext,
           responseLanguage: turn.responseLanguage,
           ...(turn.coords ? { locationContext: turn.coords } : {}),
           ...(turn.motion ? { motion: turn.motion } : {}),

@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { Location as BackgroundLocation } from "@capacitor-community/background-geolocation";
 import type { Position as NativePosition } from "@capacitor/geolocation";
-import type { Coordinates } from "../lib/types";
+import type { Coordinates, Nearby } from "../lib/types";
+import { api } from "../lib/api";
 import {
   DeviceMotionService,
   estimateActivity,
@@ -31,6 +32,11 @@ const STALE_AFTER_MS = 2 * 60 * 1000;
 const MAX_HISTORY = 100;
 const MAX_MOVEMENT_GAP_MS = 5 * 60 * 1000;
 const MAX_MOVEMENT_FIX_GAP_MS = 2 * 60 * 1000;
+const SURROUNDINGS_RADIUS_METERS = 5000;
+const SURROUNDINGS_MAX_ACCURACY_METERS = 100;
+const SURROUNDINGS_MIN_MOVEMENT_METERS = 500;
+const SURROUNDINGS_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
+const SURROUNDINGS_MAX_AGE_MS = 10 * 60 * 1000;
 
 export type LocationPermission = "granted" | "prompt" | "denied" | "unknown";
 export type MovementState = "moving" | "stationary" | "uncertain";
@@ -60,6 +66,11 @@ interface LocationValue {
   trackingMode: "foreground" | "background";
   trackingNotice: string | null;
   alwaysShareLocation: boolean;
+  autoResearchSurroundings: boolean;
+  surroundings: Nearby | null;
+  surroundingsState: "off" | "idle" | "searching" | "ready" | "error";
+  surroundingsError: string | null;
+  setAutoResearchSurroundings: (enabled: boolean) => void;
   shareMotionTelemetry: boolean;
   setShareMotionTelemetry: (enabled: boolean) => void;
   history: LocationHistoryEntry[];
@@ -180,6 +191,7 @@ async function releaseNativeSensors(listener: { remove: () => Promise<void> } | 
 export function LocationProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const alwaysSharePreferenceKey = `dreamline.location.alwaysShare.${user?.id ?? "unknown"}`;
+  const autoResearchPreferenceKey = `dreamline.location.autoResearchSurroundings.${user?.id ?? "unknown"}`;
   const [coords, setCoords] = useState<LocationFix | null>(null);
   const [clock, setClock] = useState(Date.now());
   const [loading, setLoading] = useState(false);
@@ -190,6 +202,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const [trackingNotice, setTrackingNotice] = useState<string | null>(null);
   const [alwaysShareLocation, setAlwaysShareLocation] = useState(false);
   const [alwaysSharePreferenceLoadedFor, setAlwaysSharePreferenceLoadedFor] = useState<string | null>(null);
+  const [autoResearchSurroundings, setAutoResearchSurroundingsState] = useState(false);
+  const [autoResearchPreferenceLoadedFor, setAutoResearchPreferenceLoadedFor] = useState<string | null>(null);
+  const [surroundings, setSurroundings] = useState<Nearby | null>(null);
+  const [surroundingsState, setSurroundingsState] = useState<LocationValue["surroundingsState"]>("off");
+  const [surroundingsError, setSurroundingsError] = useState<string | null>(null);
   const motionTelemetryPreferenceKey = `dreamline.motion.shareTelemetry.${user?.id ?? "unknown"}`;
   const [shareMotionTelemetry, setShareMotionTelemetry] = useState(false);
   const [motionTelemetryPreferenceLoadedFor, setMotionTelemetryPreferenceLoadedFor] = useState<string | null>(null);
@@ -201,11 +218,15 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const nativeBackgroundWatchId = useRef<string | null>(null);
   const latestRef = useRef<LocationHistoryEntry | null>(null);
   const historyRef = useRef<LocationHistoryEntry[]>([]);
+  const surroundingsFixRef = useRef<LocationFix | null>(null);
+  const surroundingsRequestRef = useRef<AbortController | null>(null);
+  const surroundingsAttemptRef = useRef<{ at: number; fix: LocationFix } | null>(null);
   const trackingStateRef = useRef<LocationValue["trackingState"]>("off");
   const trackingRequestedRef = useRef(false);
   const nativeTrackingGeneration = useRef(0);
   const activeLocationPreferenceKey = useRef(alwaysSharePreferenceKey);
   const alwaysShareLocationRef = useRef(alwaysShareLocation);
+  const autoResearchSurroundingsRef = useRef(autoResearchSurroundings);
   const requestGeneration = useRef(0);
   const distanceRef = useRef(0);
   const motionService = useRef(new DeviceMotionService());
@@ -248,7 +269,29 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       setAlwaysShareLocation(false);
       setAlwaysSharePreferenceLoadedFor(alwaysSharePreferenceKey);
     }
+    try {
+      const autoResearchEnabled = localStorage.getItem(autoResearchPreferenceKey) === "true";
+      autoResearchSurroundingsRef.current = autoResearchEnabled;
+      setAutoResearchSurroundingsState(autoResearchEnabled);
+      setAutoResearchPreferenceLoadedFor(autoResearchPreferenceKey);
+    } catch {
+      autoResearchSurroundingsRef.current = false;
+      setAutoResearchSurroundingsState(false);
+      setAutoResearchPreferenceLoadedFor(autoResearchPreferenceKey);
+    }
   }, [alwaysSharePreferenceKey]);
+
+  useEffect(() => {
+    let enabled = false;
+    try {
+      enabled = localStorage.getItem(autoResearchPreferenceKey) === "true";
+    } catch {
+      enabled = false;
+    }
+    autoResearchSurroundingsRef.current = enabled;
+    setAutoResearchSurroundingsState(enabled);
+    setAutoResearchPreferenceLoadedFor(autoResearchPreferenceKey);
+  }, [autoResearchPreferenceKey]);
 
   useEffect(() => {
     let enabled = false;
@@ -279,9 +322,43 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     stopMotionMonitoringRef.current();
   }, []);
 
+  const clearSurroundings = useCallback((clearRemote: boolean) => {
+    surroundingsRequestRef.current?.abort();
+    surroundingsRequestRef.current = null;
+    surroundingsFixRef.current = null;
+    setSurroundings(null);
+    setSurroundingsError(null);
+    setSurroundingsState(autoResearchSurroundingsRef.current ? "idle" : "off");
+    if (clearRemote) {
+      void api("/location/nearby-context", { method: "DELETE" }).catch((error: unknown) => {
+        setSurroundingsError(error instanceof Error ? error.message : "Could not clear the cached surroundings research.");
+      });
+    }
+  }, []);
+
+  const setAutoResearchSurroundings = useCallback((enabled: boolean) => {
+    if (enabled && !alwaysShareLocationRef.current) {
+      setSurroundingsError("Enable continuous location sharing before automatically researching surroundings.");
+      return;
+    }
+    autoResearchSurroundingsRef.current = enabled;
+    setAutoResearchSurroundingsState(enabled);
+    setAutoResearchPreferenceLoadedFor(autoResearchPreferenceKey);
+    setSurroundingsError(null);
+    try {
+      if (enabled) localStorage.setItem(autoResearchPreferenceKey, "true");
+      else localStorage.removeItem(autoResearchPreferenceKey);
+    } catch {
+      if (enabled) setSurroundingsError("Automatic research is on for this session, but its preference could not be saved.");
+    }
+    if (!enabled) clearSurroundings(true);
+    else setSurroundingsState("idle");
+  }, [autoResearchPreferenceKey, clearSurroundings]);
+
   const stopTracking = useCallback(() => {
     trackingRequestedRef.current = false;
     stopMotionStartedByTracking();
+    if (autoResearchSurroundingsRef.current) setAutoResearchSurroundings(false);
     const generation = ++nativeTrackingGeneration.current;
     clearWatch(watchId);
     void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
@@ -299,11 +376,12 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       try { localStorage.removeItem(alwaysSharePreferenceKey); }
       catch { setError("Automatic location sharing stopped, but its saved preference could not be cleared."); }
     }
-  }, [alwaysSharePreferenceKey, stopMotionStartedByTracking]);
+  }, [alwaysSharePreferenceKey, setAutoResearchSurroundings, stopMotionStartedByTracking]);
 
   const pauseTracking = useCallback(() => {
     trackingRequestedRef.current = false;
     stopMotionStartedByTracking();
+    if (autoResearchSurroundingsRef.current) setAutoResearchSurroundings(false);
     const generation = ++nativeTrackingGeneration.current;
     clearWatch(watchId);
     void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
@@ -321,12 +399,13 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       try { localStorage.removeItem(alwaysSharePreferenceKey); }
       catch { setError("Location tracking paused, but its saved preference could not be cleared."); }
     }
-  }, [alwaysSharePreferenceKey, stopMotionStartedByTracking]);
+  }, [alwaysSharePreferenceKey, setAutoResearchSurroundings, stopMotionStartedByTracking]);
 
   const disableAlwaysShareLocation = useCallback(() => {
     alwaysShareLocationRef.current = false;
     trackingRequestedRef.current = false;
     stopMotionStartedByTracking();
+    if (autoResearchSurroundingsRef.current) setAutoResearchSurroundings(false);
     const generation = ++nativeTrackingGeneration.current;
     clearWatch(watchId);
     void clearNativeLocationWatches(nativeWatchId, nativeBackgroundWatchId).catch((error: unknown) => {
@@ -341,7 +420,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setAlwaysShareLocation(false);
     try { localStorage.removeItem(alwaysSharePreferenceKey); }
     catch { setError("Automatic location sharing stopped, but its saved preference could not be cleared."); }
-  }, [alwaysSharePreferenceKey, stopMotionStartedByTracking]);
+  }, [alwaysSharePreferenceKey, setAutoResearchSurroundings, stopMotionStartedByTracking]);
 
   const stopNativeSensors = useCallback(() => {
     if (nativeMotionAvailabilityTimer.current !== null) {
@@ -518,6 +597,15 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (activeLocationPreferenceKey.current === alwaysSharePreferenceKey) return;
     activeLocationPreferenceKey.current = alwaysSharePreferenceKey;
+    surroundingsRequestRef.current?.abort();
+    surroundingsRequestRef.current = null;
+    surroundingsAttemptRef.current = null;
+    surroundingsFixRef.current = null;
+    autoResearchSurroundingsRef.current = false;
+    setAutoResearchSurroundingsState(false);
+    setSurroundings(null);
+    setSurroundingsError(null);
+    setSurroundingsState("off");
     requestGeneration.current++;
     setLoading(false);
     trackingRequestedRef.current = false;
@@ -551,7 +639,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setMovement("uncertain");
     setDistanceTravelledMeters(0);
     stopMotionMonitoring();
-  }, [alwaysSharePreferenceKey, stopMotionMonitoring]);
+  }, [alwaysSharePreferenceKey, autoResearchPreferenceKey, stopMotionMonitoring]);
 
   const attachWakeLock = useCallback((sentinel: WakeLockSentinel) => {
     wakeLock.current = sentinel;
@@ -1001,14 +1089,17 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clear = useCallback(() => {
+    const automaticResearchWasEnabled = autoResearchSurroundingsRef.current;
     requestGeneration.current++;
     stopTracking();
     setLoading(false);
     setCoords(null);
     setError(null);
     clearHistory();
-  }, [clearHistory, stopTracking]);
+    if (!automaticResearchWasEnabled) clearSurroundings(true);
+  }, [clearHistory, clearSurroundings, stopTracking]);
   const currentAlwaysShareLocation = alwaysSharePreferenceLoadedFor === alwaysSharePreferenceKey && alwaysShareLocation;
+  const currentAutoResearchSurroundings = autoResearchPreferenceLoadedFor === autoResearchPreferenceKey && autoResearchSurroundings;
   const currentShareMotionTelemetry = motionTelemetryPreferenceLoadedFor === motionTelemetryPreferenceKey && shareMotionTelemetry;
 
   useEffect(() => {
@@ -1019,6 +1110,99 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!coords || !isLocationFresh(coords.timestamp, clock)) setMovement("uncertain");
   }, [coords, clock]);
+
+  useEffect(() => {
+    if (!currentAutoResearchSurroundings || !currentAlwaysShareLocation) {
+      setSurroundingsState("off");
+      return;
+    }
+    if (
+      trackingState !== "active" ||
+      !coords ||
+      !isLocationFresh(coords.timestamp, clock)
+    ) {
+      setSurroundingsState("idle");
+      return;
+    }
+    if (coords.accuracy > SURROUNDINGS_MAX_ACCURACY_METERS) {
+      setSurroundingsState("error");
+      setSurroundingsError("Automatic surroundings research needs a fresh device fix accurate to ±100 m or better.");
+      return;
+    }
+
+    const previousAttempt = surroundingsAttemptRef.current;
+    if (previousAttempt && Date.now() - previousAttempt.at < SURROUNDINGS_REFRESH_COOLDOWN_MS) return;
+    if (surroundings && surroundingsFixRef.current) {
+      const currentResultsFresh = Date.now() - Date.parse(surroundings.retrievedAt ?? "") <= SURROUNDINGS_MAX_AGE_MS;
+      const remainedNearby = distanceBetween(surroundingsFixRef.current, coords) <=
+        Math.max(SURROUNDINGS_MIN_MOVEMENT_METERS, surroundingsFixRef.current.accuracy + coords.accuracy);
+      if (currentResultsFresh && remainedNearby) return;
+    }
+
+    const controller = new AbortController();
+    surroundingsRequestRef.current = controller;
+    const fix = coords;
+    surroundingsAttemptRef.current = { at: Date.now(), fix };
+    setSurroundingsError(null);
+    setSurroundingsState("searching");
+    void api<Nearby>("/location/nearby", {
+      method: "POST",
+      signal: controller.signal,
+      body: {
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        accuracy: fix.accuracy,
+        timestamp: fix.timestamp,
+        category: "places",
+        radiusMeters: SURROUNDINGS_RADIUS_METERS,
+        remember: true
+      }
+    }).then((result) => {
+      if (controller.signal.aborted || surroundingsRequestRef.current !== controller) return;
+      const latest = latestRef.current ?? coords;
+      const stillSameArea = latest && isLocationFresh(latest.timestamp) &&
+        distanceBetween(fix, latest) <= Math.max(
+          SURROUNDINGS_MIN_MOVEMENT_METERS,
+          fix.accuracy + latest.accuracy
+        );
+      if (!autoResearchSurroundingsRef.current || !alwaysShareLocationRef.current || !stillSameArea) {
+        setSurroundingsState("idle");
+        return;
+      }
+      surroundingsFixRef.current = fix;
+      setSurroundings(result);
+      setSurroundingsState("ready");
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted || surroundingsRequestRef.current !== controller) return;
+      setSurroundingsState("error");
+      setSurroundingsError(error instanceof Error ? error.message : "Could not research nearby places.");
+    }).finally(() => {
+      if (surroundingsRequestRef.current === controller) surroundingsRequestRef.current = null;
+    });
+  }, [
+    clock, coords, currentAlwaysShareLocation, currentAutoResearchSurroundings,
+    surroundings, trackingState
+  ]);
+
+  useEffect(() => {
+    const fix = surroundingsFixRef.current;
+    if (!surroundings || !fix) return;
+    const retrievedAt = Date.parse(surroundings.retrievedAt ?? "");
+    const expired = !Number.isFinite(retrievedAt) || Date.now() - retrievedAt > SURROUNDINGS_MAX_AGE_MS;
+    const fixIsFresh = coords ? isLocationFresh(coords.timestamp, clock) : false;
+    const fixIsTooImprecise = Boolean(
+      coords && fixIsFresh && coords.accuracy > SURROUNDINGS_MAX_ACCURACY_METERS
+    );
+    const moved = !coords || !fixIsFresh || fixIsTooImprecise ||
+      distanceBetween(fix, coords) > Math.max(SURROUNDINGS_MIN_MOVEMENT_METERS, fix.accuracy + coords.accuracy);
+    if (expired || moved) {
+      surroundingsFixRef.current = null;
+      setSurroundings(null);
+      setSurroundingsState(autoResearchSurroundingsRef.current
+        ? fixIsTooImprecise ? "error" : "idle"
+        : "off");
+    }
+  }, [autoResearchPreferenceLoadedFor, coords, clock, surroundings]);
 
   useEffect(() => {
     if (isNativeApp()) return;
@@ -1104,6 +1288,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   }, [alwaysShareLocation, alwaysSharePreferenceLoadedFor, alwaysSharePreferenceKey, startTracking]);
 
   useEffect(() => () => {
+    surroundingsRequestRef.current?.abort();
     nativeTrackingGeneration.current++;
     trackingRequestedRef.current = false;
     clearWatch(watchId);
@@ -1132,6 +1317,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     trackingMode,
     trackingNotice,
     alwaysShareLocation: currentAlwaysShareLocation,
+    autoResearchSurroundings: currentAutoResearchSurroundings,
+    surroundings,
+    surroundingsState,
+    surroundingsError,
+    setAutoResearchSurroundings,
     shareMotionTelemetry: currentShareMotionTelemetry,
     setShareMotionTelemetry: setMotionTelemetryConsent,
     history,
@@ -1160,7 +1350,8 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     clear
   }), [
     coords, isCurrent, loading, error, permission, trackingState, trackingMode, trackingNotice,
-    currentAlwaysShareLocation, currentShareMotionTelemetry, setMotionTelemetryConsent, history, movement,
+    currentAlwaysShareLocation, currentAutoResearchSurroundings, surroundings, surroundingsState, surroundingsError,
+    setAutoResearchSurroundings, currentShareMotionTelemetry, setMotionTelemetryConsent, history, movement,
     distanceTravelledMeters, motionState, motionSupported, deviceFormFactor, motionSignal, motionError, request, startTracking,
     pauseTracking, stopTracking, enableAlwaysShareLocation, disableAlwaysShareLocation,
     startMotionMonitoring, stopMotionMonitoring, sensorReading, activityEstimate,

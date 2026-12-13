@@ -47,14 +47,19 @@ export interface Coordinates {
 export interface Weather {
   location: string; countryCode: string | null; observedAt: string; condition: string;
   temperatureC: number; feelsLikeC: number; humidityPercent: number; windSpeedMetersPerSecond: number;
+  provider?: string; attribution?: string;
 }
-export interface Forecast { location: string | null; countryCode: string | null; periods: { at: string; condition: string; temperatureC: number }[] }
+export interface Forecast {
+  location: string | null; countryCode: string | null;
+  periods: { at: string; condition: string; temperatureC: number }[];
+  provider?: string; attribution?: string;
+}
 export interface Place {
   name: string; category: string; distanceMeters: number; coordinates: { latitude: number; longitude: number };
   openStreetMapUrl?: string; googleMapsUri?: string; directionsUrl: string; address?: string; phone?: string; website?: string; openingHours?: string;
 }
 export interface Nearby {
-  provider?: "google_places" | "openstreetmap";
+  provider?: "google_places" | "openstreetmap" | "geoapify" | "locationiq" | "tomtom";
   category: string; radiusMeters: number; results: Place[]; attribution: string; attributionUrl: string; retrievedAt?: string;
 }
 export interface Geocode {
