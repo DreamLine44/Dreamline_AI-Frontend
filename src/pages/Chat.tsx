@@ -729,12 +729,10 @@ export default function Chat() {
       }
 
       let init;
-      const reuseNearbyContext = device.autoResearchSurroundings;
       if (turn.files.length) {
         const form = new FormData();
         form.append("content", turn.content);
         form.append("confirmProviderProcessing", "true");
-        form.append("reuseNearbyContext", String(reuseNearbyContext));
         if (retryMessageId) form.append("retryMessageId", retryMessageId);
         if (turn.research) form.append("research", "true");
         if (turn.research && turn.researchMode) form.append("researchMode", turn.researchMode);
@@ -750,7 +748,6 @@ export default function Chat() {
           ...(retryMessageId ? { retryMessageId } : {}),
           ...(turn.research ? { research: true } : {}),
           ...(turn.research && turn.researchMode ? { researchMode: turn.researchMode } : {}),
-          reuseNearbyContext,
           responseLanguage: turn.responseLanguage,
           ...(turn.coords ? { locationContext: turn.coords } : {}),
           ...(turn.motion ? { motion: turn.motion } : {}),

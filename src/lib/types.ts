@@ -62,6 +62,7 @@ export interface Place {
 export interface Nearby {
   provider?: "google_places" | "openstreetmap" | "geoapify" | "locationiq" | "tomtom";
   providers?: { id: string; attribution: string; attributionUrl: string }[];
+  unavailableProviders?: string[];
   category: string; radiusMeters: number; results: Place[]; attribution: string; attributionUrl: string; retrievedAt?: string;
 }
 export interface Geocode {

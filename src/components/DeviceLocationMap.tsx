@@ -1,0 +1,214 @@
+import { useEffect, useRef, useState } from "react";
+import L, { type Circle, type CircleMarker, type Map as LeafletMap, type TileLayer } from "leaflet";
+import "leaflet/dist/leaflet.css";
+import type { Coordinates, Place } from "../lib/types";
+import { formatDistance } from "../lib/format";
+
+type Basemap = "satellite" | "streets";
+
+const BASEMAPS: Record<Basemap, { url: string; attribution: string; maxZoom: number }> = {
+  satellite: {
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    attribution: "Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+    maxZoom: 19
+  },
+  streets: {
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+    maxZoom: 19
+  }
+};
+
+function zoomForAccuracy(accuracy: number) {
+  if (accuracy <= 50) return 19;
+  if (accuracy <= 150) return 18;
+  if (accuracy <= 500) return 16;
+  return 14;
+}
+
+function placePopup(place: Place) {
+  const content = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = place.name;
+  const distance = document.createElement("div");
+  distance.textContent = `${place.category} · ${formatDistance(place.distanceMeters)}`;
+  content.append(name, distance);
+  return content;
+}
+
+export default function DeviceLocationMap({
+  location,
+  places,
+  sources,
+  refreshing,
+  onRefresh
+}: {
+  location: Coordinates;
+  places: Place[];
+  sources: { id: string; attribution: string; attributionUrl: string }[];
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<LeafletMap | null>(null);
+  const tileLayerRef = useRef<TileLayer | null>(null);
+  const accuracyCircleRef = useRef<Circle | null>(null);
+  const deviceMarkerRef = useRef<CircleMarker | null>(null);
+  const placeMarkersRef = useRef<CircleMarker[]>([]);
+  const [basemap, setBasemap] = useState<Basemap>("satellite");
+  const [tileError, setTileError] = useState(false);
+  const [following, setFollowing] = useState(true);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const map = L.map(containerRef.current, {
+      center: [location.latitude, location.longitude],
+      zoom: zoomForAccuracy(location.accuracy),
+      zoomControl: false,
+      attributionControl: true
+    });
+    L.control.zoom({ position: "topright" }).addTo(map);
+    L.control.scale({ position: "bottomleft", metric: true, imperial: false }).addTo(map);
+    accuracyCircleRef.current = L.circle([location.latitude, location.longitude], {
+      radius: Math.max(1, location.accuracy),
+      color: "#2563eb",
+      weight: 2,
+      opacity: 0.9,
+      fillColor: "#3b82f6",
+      fillOpacity: 0.18
+    }).addTo(map);
+    deviceMarkerRef.current = L.circleMarker([location.latitude, location.longitude], {
+      radius: 8,
+      color: "#ffffff",
+      weight: 3,
+      fillColor: "#4285f4",
+      fillOpacity: 1
+    }).bindTooltip("Device location estimate").addTo(map);
+    map.on("dragstart", () => setFollowing(false));
+    mapRef.current = map;
+    requestAnimationFrame(() => map.invalidateSize());
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      tileLayerRef.current = null;
+      accuracyCircleRef.current = null;
+      deviceMarkerRef.current = null;
+      placeMarkersRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (tileLayerRef.current && map.hasLayer(tileLayerRef.current)) {
+      map.removeLayer(tileLayerRef.current);
+    }
+    const source = BASEMAPS[basemap];
+    const layer = L.tileLayer(source.url, {
+      attribution: source.attribution,
+      maxZoom: source.maxZoom,
+      crossOrigin: true
+    });
+    layer.on("tileerror", () => setTileError(true));
+    layer.on("load", () => setTileError(false));
+    layer.addTo(map);
+    tileLayerRef.current = layer;
+    setTileError(false);
+    return () => {
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+      if (tileLayerRef.current === layer) tileLayerRef.current = null;
+    };
+  }, [basemap]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const center = L.latLng(location.latitude, location.longitude);
+    accuracyCircleRef.current?.setLatLng(center).setRadius(Math.max(1, location.accuracy));
+    deviceMarkerRef.current?.setLatLng(center);
+    if (following && map) map.panTo(center, { animate: false });
+  }, [following, location.accuracy, location.latitude, location.longitude]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    placeMarkersRef.current.forEach((marker) => map.removeLayer(marker));
+    placeMarkersRef.current = places
+      .filter((place) => place.provider !== "google_places" && !place.providers?.includes("google_places"))
+      .map((place) => L.circleMarker([place.coordinates.latitude, place.coordinates.longitude], {
+        radius: 6,
+        color: "#ffffff",
+        weight: 2,
+        fillColor: "#f97316",
+        fillOpacity: 0.95
+      }).bindPopup(placePopup(place)).addTo(map));
+  }, [places]);
+
+  function centerOnDevice() {
+    setFollowing(true);
+    mapRef.current?.flyTo(
+      [location.latitude, location.longitude],
+      Math.max(mapRef.current.getZoom(), zoomForAccuracy(location.accuracy))
+    );
+  }
+
+  function fitNearbyPlaces() {
+    const map = mapRef.current;
+    if (!map || !placeMarkersRef.current.length) return;
+    const bounds = L.latLngBounds([
+      [location.latitude, location.longitude],
+      ...placeMarkersRef.current.map((marker) => marker.getLatLng())
+    ]);
+    setFollowing(false);
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 17 });
+  }
+
+  const mappablePlaceCount = places.filter(
+    (place) => place.provider !== "google_places" && !place.providers?.includes("google_places")
+  ).length;
+  const hasGooglePlaces = places.some(
+    (place) => place.provider === "google_places" || place.providers?.includes("google_places")
+  );
+  const mappableProviderIds = new Set(
+    places.filter((place) => place.provider !== "google_places" && !place.providers?.includes("google_places"))
+      .flatMap((place) => place.providers ?? (place.provider ? [place.provider] : []))
+  );
+  const visibleSources = sources.filter((source) => mappableProviderIds.has(source.id));
+
+  return (
+    <div className="nearby-map-content">
+      <div className="nearby-map-controls">
+        <div className="segmented" role="group" aria-label="Map style">
+          <button type="button" aria-pressed={basemap === "satellite"} onClick={() => setBasemap("satellite")}>Satellite</button>
+          <button type="button" aria-pressed={basemap === "streets"} onClick={() => setBasemap("streets")}>Streets</button>
+        </div>
+        <div className="row wrap">
+          <button type="button" className="btn sm" onClick={centerOnDevice}>Center on me</button>
+          {mappablePlaceCount > 0 && <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>}
+          <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
+            {refreshing ? "Updating…" : "Refresh location"}
+          </button>
+        </div>
+      </div>
+      <div ref={containerRef} className="device-location-map" role="application" aria-label="Map showing your device location and mapped nearby places" />
+      {tileError && <p className="small muted" role="status">Some map tiles could not load. Check your connection or switch map style.</p>}
+      <div className="nearby-map-legend">
+        <span><i className="map-legend-device" />Device estimate</span>
+        <span><i className="map-legend-accuracy" />Reported accuracy area · ±{formatDistance(Math.round(location.accuracy))}</span>
+        {mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
+      </div>
+      <p className="small muted">
+        The map is loaded only when opened. Map providers receive tile requests for the viewed area.
+        Orange pins show non-Google provider results; place coverage is not exhaustive.
+        {hasGooglePlaces ? " Google Places listings are linked from the nearby list instead of being overlaid on this basemap." : ""}
+      </p>
+      {visibleSources.length > 0 && (
+        <div className="nearby-map-attributions" role="group" aria-label="Nearby place data sources">
+          {visibleSources.map((source) => (
+            <a key={source.id} href={source.attributionUrl} target="_blank" rel="noopener noreferrer">{source.attribution}</a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

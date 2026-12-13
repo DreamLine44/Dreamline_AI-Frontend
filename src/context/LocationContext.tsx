@@ -323,18 +323,13 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     stopMotionMonitoringRef.current();
   }, []);
 
-  const clearSurroundings = useCallback((clearRemote: boolean) => {
+  const clearSurroundings = useCallback(() => {
     surroundingsRequestRef.current?.abort();
     surroundingsRequestRef.current = null;
     surroundingsFixRef.current = null;
     setSurroundings(null);
     setSurroundingsError(null);
     setSurroundingsState(autoResearchSurroundingsRef.current ? "idle" : "off");
-    if (clearRemote) {
-      void api("/location/nearby-context", { method: "DELETE" }).catch((error: unknown) => {
-        setSurroundingsError(error instanceof Error ? error.message : "Could not clear the cached surroundings research.");
-      });
-    }
   }, []);
 
   const setAutoResearchSurroundings = useCallback((enabled: boolean) => {
@@ -352,7 +347,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     } catch {
       if (enabled) setSurroundingsError("Automatic research is on for this session, but its preference could not be saved.");
     }
-    if (!enabled) clearSurroundings(true);
+    if (!enabled) clearSurroundings();
     else setSurroundingsState("idle");
   }, [autoResearchPreferenceKey, clearSurroundings]);
 
@@ -1144,7 +1139,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setCoords(null);
     setError(null);
     clearHistory();
-    if (!automaticResearchWasEnabled) clearSurroundings(true);
+    if (!automaticResearchWasEnabled) clearSurroundings();
   }, [clearHistory, clearSurroundings, stopTracking]);
   const currentAlwaysShareLocation = alwaysSharePreferenceLoadedFor === alwaysSharePreferenceKey && alwaysShareLocation;
   const currentAutoResearchSurroundings = autoResearchPreferenceLoadedFor === autoResearchPreferenceKey && autoResearchSurroundings;
@@ -1202,8 +1197,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
         accuracy: fix.accuracy,
         timestamp: fix.timestamp,
         category: "places",
-        radiusMeters: SURROUNDINGS_RADIUS_METERS,
-        remember: true
+        radiusMeters: SURROUNDINGS_RADIUS_METERS
       }
     }).then((result) => {
       if (controller.signal.aborted || surroundingsRequestRef.current !== controller) return;
@@ -1305,7 +1299,9 @@ export function LocationProvider({ children }: { children: ReactNode }) {
           trackingStateRef.current = "paused";
           setTrackingState("paused");
         }
-        pauseMotionMonitoring();
+        if (!isNativeApp() || trackingStateRef.current !== "active") {
+          pauseMotionMonitoring();
+        }
       } else {
         if (
           trackingRequestedRef.current &&

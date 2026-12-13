@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { Activity, CloudSun, Compass, ExternalLink, LocateFixed, MapPin, Navigation, Pause, Play, RefreshCw, Square, Store, Trash2 } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Activity, CloudSun, Compass, ExternalLink, LocateFixed, Map as MapIcon, MapPin, Navigation, Pause, Play, RefreshCw, Square, Store, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { formatDistance } from "../lib/format";
 import type { Forecast, Geocode, Nearby, Weather } from "../lib/types";
 import { isLocationFresh, useDeviceLocation } from "../context/LocationContext";
 import { isNativeApp, openNativeLocationSettings } from "../lib/nativeLocation";
 import { useToast } from "../context/ToastContext";
-import { EmptyState, Notice, PageHead, Spinner } from "../components/ui";
+import { EmptyState, Modal, Notice, PageHead, Spinner } from "../components/ui";
+
+const DeviceLocationMap = lazy(() => import("../components/DeviceLocationMap"));
 
 const CATEGORIES: [string, string][] = [
   ["places", "Nearby places"], ["pharmacy", "Pharmacies"], ["food", "Food"], ["groceries", "Groceries"], ["fuel", "Fuel stations"], ["healthcare", "Healthcare"], ["hospitals", "Hospitals"], ["hotels", "Hotels and lodging"],
@@ -15,6 +17,7 @@ const CATEGORIES: [string, string][] = [
 const RADII = [500, 1000, 2000, 5000];
 const MAX_NEARBY_ACCURACY_METERS = 100;
 const CLEAR_RESULTS_AFTER_MOVEMENT_METERS = 100;
+const CLOSE_PLACES_RADIUS_METERS = 1000;
 
 function providerLabel(provider: string) {
   return ({
@@ -57,9 +60,13 @@ export default function NearbyPage() {
   const [nearby, setNearby] = useState<Nearby | null>(null);
   const [nearbyProvider, setNearbyProvider] = useState<string>("unconfigured");
   const [locationIqNearbyDisabled, setLocationIqNearbyDisabled] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [mapLoading, setMapLoading] = useState(false);
+  const [mapError, setMapError] = useState<string | null>(null);
   const nearbyRequestGeneration = useRef(0);
+  const mapRequestGeneration = useRef(0);
   const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
-  const [category, setCategory] = useState("pharmacy");
+  const [category, setCategory] = useState("places");
   const [radius, setRadius] = useState(5000);
   const [preciseLookup, setPreciseLookup] = useState(false);
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
@@ -168,6 +175,48 @@ export default function NearbyPage() {
     if (location) device.enableAlwaysShareLocation();
     else toast.error(device.error ?? "Could not enable location sharing.");
   }
+  async function openLocationMap() {
+    const requestId = ++mapRequestGeneration.current;
+    setMapOpen(true);
+    setMapError(null);
+    if (device.coords && isLocationFresh(device.coords.timestamp)) return;
+    setMapLoading(true);
+    try {
+      const location = await device.request();
+      if (!location && requestId === mapRequestGeneration.current) {
+        setMapError(device.error ?? "Could not get a fresh device location. Check permission and try again.");
+      }
+    } catch (error) {
+      if (requestId === mapRequestGeneration.current) {
+        setMapError(error instanceof Error ? error.message : "Could not update your location.");
+      }
+    } finally {
+      if (requestId === mapRequestGeneration.current) setMapLoading(false);
+    }
+  }
+  function closeLocationMap() {
+    mapRequestGeneration.current++;
+    setMapOpen(false);
+    setMapLoading(false);
+    setMapError(null);
+  }
+  async function refreshMapLocation() {
+    const requestId = ++mapRequestGeneration.current;
+    setMapError(null);
+    setMapLoading(true);
+    try {
+      const location = await device.request();
+      if (!location && requestId === mapRequestGeneration.current) {
+        setMapError(device.error ?? "Could not get a fresh device location. Check permission and try again.");
+      }
+    } catch (error) {
+      if (requestId === mapRequestGeneration.current) {
+        setMapError(error instanceof Error ? error.message : "Could not update your location.");
+      }
+    } finally {
+      if (requestId === mapRequestGeneration.current) setMapLoading(false);
+    }
+  }
   function toggleAutoResearchSurroundings() {
     if (!device.alwaysShareLocation) {
       toast.error("Enable continuous location sharing before automatically researching surroundings.");
@@ -176,6 +225,7 @@ export default function NearbyPage() {
     device.setAutoResearchSurroundings(!device.autoResearchSurroundings);
   }
   function forgetLocation() {
+    closeLocationMap();
     nearbyRequestGeneration.current++;
     setBusy(null);
     device.clear();
@@ -199,11 +249,16 @@ export default function NearbyPage() {
             <h2><MapPin size={18} /> Your location</h2>
             <p className="small muted">Address and place searches request a fresh fix. Weather uses your latest current fix.</p>
           </div>
-          <span className={`status-pill ${!positionIsCurrent && device.coords ? "not_ready" : positionIsCurrent && locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "approximate" : positionIsCurrent ? "ready" : ""}`} role="status">
-            {positionIsCurrent
-              ? locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? `Approximate · ±${formatDistance(Math.round(locationAccuracyMeters))}` : `Current · ±${formatDistance(Math.round(locationAccuracyMeters))}`
-              : device.coords ? "Last fix · stale" : "Not shared"}
-          </span>
+          <div className="nearby-location-heading-actions">
+            <span className={`status-pill ${!positionIsCurrent && device.coords ? "not_ready" : positionIsCurrent && locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "approximate" : positionIsCurrent ? "ready" : ""}`} role="status">
+              {positionIsCurrent
+                ? locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? `Approximate · ±${formatDistance(Math.round(locationAccuracyMeters))}` : `Current · ±${formatDistance(Math.round(locationAccuracyMeters))}`
+                : device.coords ? "Last fix · stale" : "Not shared"}
+            </span>
+            <button type="button" className="btn primary" onClick={() => void openLocationMap()} disabled={mapLoading}>
+              <MapIcon size={16} /> {device.coords && positionIsCurrent ? "Open map" : "Find me on map"}
+            </button>
+          </div>
         </div>
         {device.error && <Notice tone="error">{device.error}</Notice>}
         <div className="nearby-location-grid">
@@ -281,7 +336,7 @@ export default function NearbyPage() {
               </div>
               <label className="nearby-option">
                 <input type="checkbox" checked={device.alwaysShareLocation} onChange={() => void toggleAlwaysShareLocation()} disabled={device.loading} />
-                <span><strong>Include location in every chat</strong><small>When enabled, a fresh location is attached to each message. Turn this off at any time.</small></span>
+                <span><strong>Keep location tracking active</strong><small>Keeps tracking on and attaches a fresh fix to each chat message. The native app can continue in the background only when your OS allows it; browser tracking pauses when its tab is hidden. Turn this off at any time.</small></span>
               </label>
               <label className="nearby-option">
                 <input
@@ -290,7 +345,7 @@ export default function NearbyPage() {
                   onChange={toggleAutoResearchSurroundings}
                   disabled={!device.alwaysShareLocation}
                 />
-                <span><strong>Automatically research surroundings</strong><small>Off by default. With continuous sharing enabled, searches mapped places within 5 km after a fresh fix, at most once every 15 minutes. Results stay in this app for up to 10 minutes and may be reused for a nearby chat question.</small></span>
+                <span><strong>Automatically research surroundings</strong><small>Off by default. With continuous sharing enabled, searches mapped places within 5 km after a fresh fix, at most once every 15 minutes. This is a recent snapshot; every new nearby chat question makes a fresh provider request.</small></span>
               </label>
               {device.autoResearchSurroundings && (
                 <p className="small muted" role="status">
@@ -321,7 +376,7 @@ export default function NearbyPage() {
 
             <section className="nearby-control-card" aria-labelledby="nearby-motion-title">
               <div className="nearby-control-heading">
-                <div><h3 id="nearby-motion-title"><Activity size={17} /> Movement sensors</h3><p className="small muted">Optional estimates from supported device sensors.</p></div>
+                <div><h3 id="nearby-motion-title"><Activity size={17} /> Movement sensors</h3><p className="small muted">Runs with tracking where supported; background delivery depends on the operating system.</p></div>
                 <span className={`status-pill ${device.motionState === "active" ? "ready" : device.motionState === "unavailable" ? "not_ready" : ""}`}>
                   {device.motionSupported === false ? `Unavailable · ${device.deviceFormFactor}` : device.motionState === "active" ? "On" : device.motionState}
                 </span>
@@ -393,7 +448,7 @@ export default function NearbyPage() {
         <details className="nearby-details">
           <summary>About privacy and location accuracy</summary>
           <div className="nearby-details-content">
-            <p>Location- or movement-dependent chat questions send one fresh fix with that message. Other chat messages include location only when “Include location in every chat” is enabled. Location is not continuously streamed to the AI or saved in conversation history.</p>
+            <p>Location- or movement-dependent chat questions send one fresh fix with that message. Other chat messages include location only when continuous tracking is enabled. Location is not continuously streamed to the AI or saved in conversation history.</p>
             <p>{nativeApp
               ? "Background tracking depends on operating-system permissions, notifications, and battery policy. It may stop after force-quit or system restrictions; foreground tracking is used when background access is unavailable."
               : "Browser tracking pauses while this tab is hidden and resumes when it becomes visible. A screen wake lock cannot keep location active while the browser is in the background."}</p>
@@ -483,30 +538,52 @@ export default function NearbyPage() {
               >{busy === "nearby" ? <Spinner label="Searching places" /> : "Find places"}</button>
             </div>
             {nearbyProvider === "google_places" ? (
-              <Notice tone="warn">Google Places may incur charges. Coordinates are sent to Google when it handles a nearby search, after earlier configured providers if available. Google listings are live and are not saved in chat history.</Notice>
+              <Notice tone="warn">Google Places is used for the closest 1 km when explicitly enabled and may incur charges. Geoapify and eligible LocationIQ providers can search the selected radius; TomTom is only used beyond 1 km and never supplies the closest listings. Every new lookup requests fresh provider results; Google listings link to Google Maps.</Notice>
             ) : nearbyProvider === "unconfigured" ? (
-              <Notice tone="warn">No live places provider is configured. Add a Geoapify or TomTom key on the server to enable nearby searches.</Notice>
+              <Notice tone="warn">No close-range places provider is configured. Add a Geoapify key or explicitly enable Google Places on the server. TomTom alone can only contribute to searches wider than 1 km.</Notice>
             ) : (
-              <p className="small muted">Search combines listings from configured Geoapify, entitled LocationIQ, and TomTom providers to improve local coverage; each provider may use its own request quota. Google Places, if enabled, is only queried when those return no listings and may incur charges. Provider map data can still be incomplete.</p>
+              <p className="small muted">Geoapify and eligible LocationIQ sources can search your selected radius. TomTom is only used beyond 1 km and its closer results are excluded. If Google Places is explicitly enabled, it checks the closest 1 km and may incur charges. Results are grouped by distance and show their source; provider coverage can still be incomplete.</p>
             )}
             {locationIqNearbyDisabled && <Notice tone="warn">LocationIQ is configured for reverse geocoding, but its Nearby/POI service is not enabled. Its published Free plan does not list Nearby access; it will stay out of place searches unless your account confirms entitlement and `LOCATIONIQ_NEARBY_ENABLED=true` is set on the server.</Notice>}
-            <p className="small muted">The default search radius is 5 km to include surrounding settlements; choose a smaller radius to narrow it. Searches require a fresh device fix accurate to ±100 m or better. Results are limited to the selected radius, sorted by straight-line distance (road distance may differ), and include up to 20 mapped listings. We do not silently expand the search radius; provider data may omit real places.</p>
+            <p className="small muted">Searches need a fresh fix accurate to ±100 m or better. Results stay within your chosen radius and prioritize up to 14 listings within 1 km plus up to 6 farther listings; unused farther slots go to closer results. These are mapped businesses and places—not detection of every physical object—and real places may be missing from provider data.</p>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests another fix and continues only if it meets that limit.</p>}
+            {nearby?.unavailableProviders?.length ? (
+              <Notice tone="warn">Some data sources did not respond: {nearby.unavailableProviders.map(providerLabel).join(", ")}. The results below are partial.</Notice>
+            ) : null}
             {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {(nearby.providers ?? [{ id: nearby.provider ?? "unknown" }]).map(({ id }) => providerLabel(id)).join(", ")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
-              <ul className="places">
-                {nearby.results.map((p) => (
-                  <li key={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl}>
-                    <div><strong>{p.name}</strong> <span className="muted small">{formatDistance(p.distanceMeters)}</span></div>
-                    <div className="small muted">{[p.address, p.openingHours, p.phone].filter(Boolean).join(" · ")}</div>
-                    <div className="small muted">Mapped by {(p.providers ?? (p.provider ? [p.provider] : [nearby.provider ?? "unknown"])).map(providerLabel).join(", ")}</div>
-                    <div className="row small">
-                      <a href={p.directionsUrl} target="_blank" rel="noopener noreferrer"><Navigation size={13} /> Directions</a>
-                      <a href={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Map</a>
-                      {p.website && <a href={p.website} target="_blank" rel="noopener noreferrer nofollow"><ExternalLink size={13} /> Website</a>}
-                    </div>
-                  </li>
+              <>
+                {[
+                  {
+                    id: "close",
+                    title: `Closest · within ${formatDistance(Math.min(CLOSE_PLACES_RADIUS_METERS, nearby.radiusMeters))}`,
+                    places: nearby.results.filter((item) => item.distanceMeters <= Math.min(CLOSE_PLACES_RADIUS_METERS, nearby.radiusMeters))
+                  },
+                  {
+                    id: "extended",
+                    title: `Further away · beyond ${formatDistance(CLOSE_PLACES_RADIUS_METERS)}`,
+                    places: nearby.results.filter((item) => item.distanceMeters > CLOSE_PLACES_RADIUS_METERS)
+                  }
+                ].filter((group) => group.places.length > 0).map((group) => (
+                  <section className="nearby-proximity-group" key={group.id} aria-label={group.title}>
+                    <h3>{group.title}<span>{group.places.length} {group.places.length === 1 ? "place" : "places"}</span></h3>
+                    <ul className="places">
+                      {group.places.map((p) => (
+                        <li key={`${p.name}:${p.coordinates.latitude}:${p.coordinates.longitude}`}>
+                          <div><strong>{p.name}</strong> <span className="muted small">{formatDistance(p.distanceMeters)}</span></div>
+                          <div className="small muted">{p.category}</div>
+                          <div className="small muted">{[p.address, p.openingHours, p.phone].filter(Boolean).join(" · ")}</div>
+                          <div className="small muted">Mapped by {(p.providers ?? (p.provider ? [p.provider] : [nearby.provider ?? "unknown"])).map(providerLabel).join(", ")}</div>
+                          <div className="row small">
+                            <a href={p.directionsUrl} target="_blank" rel="noopener noreferrer"><Navigation size={13} /> Directions</a>
+                            <a href={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Map</a>
+                            {p.website && <a href={p.website} target="_blank" rel="noopener noreferrer nofollow"><ExternalLink size={13} /> Website</a>}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
                 ))}
-              </ul>
+              </>
             ))}
             {nearby && (nearby.providers?.length
               ? <div className="row small wrap">{nearby.providers.map((source) => (
@@ -520,6 +597,78 @@ export default function NearbyPage() {
       )}
       {lookupCoordinates && (place || weather || forecast || nearby) && (
         <p className="nearby-result-context" role="status">Results are for the location used at lookup. They clear when tracking reports movement beyond the location accuracy uncertainty (at least {CLEAR_RESULTS_AFTER_MOVEMENT_METERS} m).</p>
+      )}
+      {mapOpen && (
+        <Modal
+          title="Your device location map"
+          onClose={closeLocationMap}
+          wide
+          footer={(
+            <>
+              {device.trackingState === "active" ? (
+                <button type="button" className="btn" onClick={device.pauseTracking}><Pause size={16} /> Pause tracking</button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={device.startTracking}
+                  disabled={device.trackingState === "starting" || device.permission === "denied"}
+                >
+                  {device.trackingState === "starting" ? <Spinner label="Starting tracking" /> : <><Play size={16} /> {device.trackingState === "paused" ? "Resume live tracking" : "Start live tracking"}</>}
+                </button>
+              )}
+              {device.trackingState !== "off" && device.trackingState !== "starting" && (
+                <button type="button" className="btn danger-outline" onClick={device.stopTracking}><Square size={15} /> Stop tracking</button>
+              )}
+              <button type="button" className="btn" onClick={closeLocationMap}>Done</button>
+            </>
+          )}
+        >
+          <div className="nearby-map-summary">
+            <div>
+              <span className={`status-pill ${positionIsCurrent ? locationAccuracyMeters <= MAX_NEARBY_ACCURACY_METERS ? "ready" : "approximate" : "not_ready"}`}>
+                {positionIsCurrent ? "Current device fix" : device.coords ? "Last known fix" : "Waiting for location"}
+              </span>
+              {device.coords && <p className="small muted">{device.coords.latitude.toFixed(6)}, {device.coords.longitude.toFixed(6)} · ±{formatDistance(Math.round(device.coords.accuracy))} · {new Date(device.coords.timestamp).toLocaleTimeString()}</p>}
+            </div>
+            <div className="nearby-map-movement" role="status">
+              <Activity size={16} />
+              <span><strong>{device.isCurrent ? device.movement : "uncertain"}</strong>
+                <small>{device.trackingState === "active"
+                  ? device.motionState === "active" && device.activityEstimate !== "UNKNOWN"
+                    ? `Sensor estimate: ${device.activityEstimate.toLowerCase().replaceAll("_", " ")}`
+                    : "Movement estimated from location updates"
+                  : "Start tracking to detect movement continuously"}</small>
+              </span>
+            </div>
+          </div>
+          {mapError ? <Notice tone="error">{mapError}</Notice> : device.error && <Notice tone="error">{device.error}</Notice>}
+          {device.trackingNotice && <Notice tone="warn">{device.trackingNotice}</Notice>}
+          {device.motionError && <Notice tone="error">{device.motionError}</Notice>}
+          {mapLoading && !device.coords && <div className="empty"><Spinner label="Getting a fresh device location" /></div>}
+          {device.coords && (
+            <Suspense fallback={<div className="empty"><Spinner label="Opening map" /></div>}>
+              <DeviceLocationMap
+                location={device.coords}
+                places={nearby?.results ?? []}
+                sources={nearby?.providers ?? []}
+                refreshing={mapLoading}
+                onRefresh={() => void refreshMapLocation()}
+              />
+            </Suspense>
+          )}
+          {!device.coords && !mapLoading && (
+            <div className="empty">
+              <div className="empty-icon"><LocateFixed size={24} /></div>
+              <h3>Location is needed to place the map</h3>
+              <p>Allow location access when your device asks. DreamLine will show the reported accuracy instead of guessing.</p>
+              <button type="button" className="btn primary" onClick={() => void refreshMapLocation()}><RefreshCw size={16} /> Try again</button>
+            </div>
+          )}
+          <div className="nearby-map-movement-note">
+            <p className="small muted">Live movement requires location tracking to be on. Tracking requests location updates; motion sensors, when available, are used only as estimates. You can pause or stop tracking at any time.</p>
+          </div>
+        </Modal>
       )}
     </div>
   );

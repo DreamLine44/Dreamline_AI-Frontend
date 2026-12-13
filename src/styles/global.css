@@ -314,6 +314,33 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .nearby-page .field.inline { flex: 1 1 150px; }
 .nearby-page .field.inline .select { width: 100%; }
 .nearby-result-context { color: var(--ink-3); font-size: .8rem; }
+.nearby-location-heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem; }
+.nearby-proximity-group { display: grid; gap: .65rem; }
+.nearby-proximity-group h3 { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: .15rem 0 0; font-size: .92rem; }
+.nearby-proximity-group h3 span { color: var(--ink-3); font-size: .78rem; font-weight: 500; }
+.nearby-map-summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.nearby-map-summary p { margin: .4rem 0 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.nearby-map-movement { display: flex; align-items: center; gap: .55rem; padding: .55rem .7rem; border-radius: var(--r-md); background: var(--primary-soft); color: var(--ink-2); }
+.nearby-map-movement span { display: grid; gap: .1rem; }
+.nearby-map-movement strong { color: var(--ink); text-transform: capitalize; }
+.nearby-map-movement small { color: var(--ink-3); font-size: .74rem; }
+.nearby-map-movement-note { border-top: 1px solid var(--line); padding-top: .5rem; }
+.nearby-map-movement-note p { margin-bottom: 0; }
+.modal:has(.nearby-map-content) { width: calc(100vw - 2rem); max-width: 1100px; max-height: calc(100dvh - 2rem); }
+.modal:has(.nearby-map-content) .modal-body { padding-top: .5rem; }
+.nearby-map-content { display: grid; gap: .75rem; }
+.nearby-map-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem; }
+.nearby-map-controls .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.device-location-map { position: relative; z-index: 0; width: 100%; height: min(62dvh, 620px); min-height: 300px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); }
+.device-location-map .leaflet-container { width: 100%; height: 100%; background: var(--surface-2); font: inherit; }
+.device-location-map .leaflet-control-attribution { font-size: .65rem; }
+.nearby-map-legend { display: flex; flex-wrap: wrap; gap: .45rem 1rem; color: var(--ink-2); font-size: .78rem; }
+.nearby-map-legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.nearby-map-legend i { width: 11px; height: 11px; flex: none; border-radius: 50%; }
+.nearby-map-attributions { display: flex; flex-wrap: wrap; gap: .25rem .8rem; font-size: .75rem; }
+.map-legend-device { border: 2px solid #fff; background: #4285f4; box-shadow: 0 0 0 1px #4285f4; }
+.map-legend-accuracy { background: rgb(59 130 246 / 28%); border: 1px solid #2563eb; }
+.map-legend-place { background: #f97316; border: 2px solid #fff; box-shadow: 0 0 0 1px #f97316; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; } .shot { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; } .shot img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--surface-2); } .shot figcaption { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .6rem .8rem; font-size: .85rem; }
 .drop { display: grid; justify-items: center; gap: .35rem; padding: 2rem 1rem; text-align: center; border: 2px dashed var(--line); border-radius: var(--r-lg); cursor: pointer; color: var(--ink-2); } .drop:hover { border-color: var(--primary); background: var(--primary-soft); }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: .75rem; margin: 0; } .stats div { background: var(--surface); border-radius: var(--r-md); padding: .75rem; } .stats dt { font-size: .8rem; color: var(--ink-3); } .stats dd { margin: 0; font-size: 1.5rem; font-weight: 700; }
@@ -343,6 +370,12 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
   .nearby-no-location { grid-template-columns: auto minmax(0, 1fr); }
   .nearby-no-location .btn { grid-column: 1 / -1; width: 100%; }
   .nearby-action-row .btn { flex: 1 1 auto; }
+  .modal:has(.nearby-map-content) { width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
+  .modal:has(.nearby-map-content) .modal-body { padding: .5rem .75rem .75rem; }
+  .device-location-map { height: min(56dvh, 560px); min-height: 260px; }
+  .nearby-map-controls { align-items: stretch; }
+  .nearby-map-controls > .row { flex: 1 1 100%; }
+  .nearby-map-controls > .row .btn { flex: 1 1 auto; }
 }
 html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
