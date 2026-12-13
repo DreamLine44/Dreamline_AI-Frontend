@@ -60,7 +60,7 @@ export default function NearbyPage() {
   const nearbyRequestGeneration = useRef(0);
   const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
   const [category, setCategory] = useState("pharmacy");
-  const [radius, setRadius] = useState(1000);
+  const [radius, setRadius] = useState(5000);
   const [preciseLookup, setPreciseLookup] = useState(false);
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
   const locationAccuracyMeters = device.coords?.accuracy ?? Infinity;
@@ -429,7 +429,13 @@ export default function NearbyPage() {
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span><br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
             {place && preciseLookup && place.precision !== "address" && (
-              <Notice tone="warn">No configured geocoder returned a street-level address for this coordinate. The place name above is an approximate mapped area, not your exact location.</Notice>
+              <Notice tone="warn">
+                {place.providerMatches && place.providerMatches.length > 1
+                  ? <>Your device's accuracy describes the coordinates, not confidence in the map label. Configured geocoders disagree on the approximate area; none confirms your exact locality:
+                    <ul>{place.providerMatches.map((match) => <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>)}</ul>
+                  </>
+                  : "No configured geocoder returned a street-level address for this coordinate. Device accuracy describes the coordinates, not confidence in this map label; the place name above is only an approximate mapped area."}
+              </Notice>
             )}
             {weather && (
               <div className="result weather">
@@ -484,7 +490,7 @@ export default function NearbyPage() {
               <p className="small muted">Configured provider order begins with {providerLabel(nearbyProvider)}; when its account/key is configured, eligible later providers are tried on failure or empty results. Provider data coverage varies by region.</p>
             )}
             {locationIqNearbyDisabled && <Notice tone="warn">LocationIQ is configured for reverse geocoding, but its Nearby/POI service is not enabled. Its published Free plan does not list Nearby access; it will stay out of place searches unless your account confirms entitlement and `LOCATIONIQ_NEARBY_ENABLED=true` is set on the server.</Notice>}
-            <p className="small muted">Searches require a fresh device fix accurate to ±100 m or better. Results are limited to the selected radius, sorted by straight-line distance (road distance may differ), and include up to 20 mapped listings. We do not silently expand the search radius; provider data may omit real places.</p>
+            <p className="small muted">The default search radius is 5 km to include surrounding settlements; choose a smaller radius to narrow it. Searches require a fresh device fix accurate to ±100 m or better. Results are limited to the selected radius, sorted by straight-line distance (road distance may differ), and include up to 20 mapped listings. We do not silently expand the search radius; provider data may omit real places.</p>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests another fix and continues only if it meets that limit.</p>}
             {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {providerLabel(nearby.provider ?? "unknown")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
               <ul className="places">

@@ -65,6 +65,7 @@ export interface Nearby {
 export interface Geocode {
   label: string;
   precision: "area" | "address";
+  providerMatches?: { provider: string; label: string; attribution: string; attributionUrl: string }[];
   locality?: string;
   administrativeArea?: string;
   street?: string;
