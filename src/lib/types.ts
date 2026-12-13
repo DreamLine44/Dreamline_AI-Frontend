@@ -56,10 +56,12 @@ export interface Forecast {
 }
 export interface Place {
   name: string; category: string; distanceMeters: number; coordinates: { latitude: number; longitude: number };
+  provider?: string; providers?: string[];
   openStreetMapUrl?: string; googleMapsUri?: string; directionsUrl: string; address?: string; phone?: string; website?: string; openingHours?: string;
 }
 export interface Nearby {
   provider?: "google_places" | "openstreetmap" | "geoapify" | "locationiq" | "tomtom";
+  providers?: { id: string; attribution: string; attributionUrl: string }[];
   category: string; radiusMeters: number; results: Place[]; attribution: string; attributionUrl: string; retrievedAt?: string;
 }
 export interface Geocode {

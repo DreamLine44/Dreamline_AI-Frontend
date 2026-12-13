@@ -487,17 +487,18 @@ export default function NearbyPage() {
             ) : nearbyProvider === "unconfigured" ? (
               <Notice tone="warn">No live places provider is configured. Add a Geoapify or TomTom key on the server to enable nearby searches.</Notice>
             ) : (
-              <p className="small muted">Configured provider order begins with {providerLabel(nearbyProvider)}; when its account/key is configured, eligible later providers are tried on failure or empty results. Provider data coverage varies by region.</p>
+              <p className="small muted">Search combines listings from configured Geoapify, entitled LocationIQ, and TomTom providers to improve local coverage; each provider may use its own request quota. Google Places, if enabled, is only queried when those return no listings and may incur charges. Provider map data can still be incomplete.</p>
             )}
             {locationIqNearbyDisabled && <Notice tone="warn">LocationIQ is configured for reverse geocoding, but its Nearby/POI service is not enabled. Its published Free plan does not list Nearby access; it will stay out of place searches unless your account confirms entitlement and `LOCATIONIQ_NEARBY_ENABLED=true` is set on the server.</Notice>}
             <p className="small muted">The default search radius is 5 km to include surrounding settlements; choose a smaller radius to narrow it. Searches require a fresh device fix accurate to ±100 m or better. Results are limited to the selected radius, sorted by straight-line distance (road distance may differ), and include up to 20 mapped listings. We do not silently expand the search radius; provider data may omit real places.</p>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests another fix and continues only if it meets that limit.</p>}
-            {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {providerLabel(nearby.provider ?? "unknown")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
+            {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {(nearby.providers ?? [{ id: nearby.provider ?? "unknown" }]).map(({ id }) => providerLabel(id)).join(", ")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
               <ul className="places">
                 {nearby.results.map((p) => (
                   <li key={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl}>
                     <div><strong>{p.name}</strong> <span className="muted small">{formatDistance(p.distanceMeters)}</span></div>
                     <div className="small muted">{[p.address, p.openingHours, p.phone].filter(Boolean).join(" · ")}</div>
+                    <div className="small muted">Mapped by {(p.providers ?? (p.provider ? [p.provider] : [nearby.provider ?? "unknown"])).map(providerLabel).join(", ")}</div>
                     <div className="row small">
                       <a href={p.directionsUrl} target="_blank" rel="noopener noreferrer"><Navigation size={13} /> Directions</a>
                       <a href={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Map</a>
@@ -507,7 +508,11 @@ export default function NearbyPage() {
                 ))}
               </ul>
             ))}
-            {nearby && <a className="small" href={nearby.attributionUrl} target="_blank" rel="noopener noreferrer">{nearby.attribution}</a>}
+            {nearby && (nearby.providers?.length
+              ? <div className="row small wrap">{nearby.providers.map((source) => (
+                  <a key={source.id} href={source.attributionUrl} target="_blank" rel="noopener noreferrer">{source.attribution}</a>
+                ))}</div>
+              : <a className="small" href={nearby.attributionUrl} target="_blank" rel="noopener noreferrer">{nearby.attribution}</a>)}
             {nearby?.retrievedAt && <p className="small muted">Retrieved {new Date(nearby.retrievedAt).toLocaleString()}.</p>}
             {nearby && <p className="small muted">Opening directions may share the selected place coordinates with Google Maps.</p>}
           </section>
