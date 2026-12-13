@@ -428,6 +428,9 @@ export default function NearbyPage() {
               <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 100 m, sends full coordinates to the configured location providers as needed, and may still return only an approximate place.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span><br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
+            {place && preciseLookup && place.precision !== "address" && (
+              <Notice tone="warn">No configured geocoder returned a street-level address for this coordinate. The place name above is an approximate mapped area, not your exact location.</Notice>
+            )}
             {weather && (
               <div className="result weather">
                 <div className="temp">{Math.round(weather.temperatureC)}°C</div>
@@ -481,7 +484,7 @@ export default function NearbyPage() {
               <p className="small muted">Configured provider order begins with {providerLabel(nearbyProvider)}; when its account/key is configured, eligible later providers are tried on failure or empty results. Provider data coverage varies by region.</p>
             )}
             {locationIqNearbyDisabled && <Notice tone="warn">LocationIQ is configured for reverse geocoding, but its Nearby/POI service is not enabled. Its published Free plan does not list Nearby access; it will stay out of place searches unless your account confirms entitlement and `LOCATIONIQ_NEARBY_ENABLED=true` is set on the server.</Notice>}
-            <p className="small muted">Searches require a fresh device fix accurate to ±100 m or better. Per-account hourly limits depend on configured providers; results are sorted by straight-line distance (road distance may differ), up to 20 places. A sparse first search may automatically expand from 1 km to 3 km.</p>
+            <p className="small muted">Searches require a fresh device fix accurate to ±100 m or better. Results are limited to the selected radius, sorted by straight-line distance (road distance may differ), and include up to 20 mapped listings. We do not silently expand the search radius; provider data may omit real places.</p>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; nearby search requires {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places requests another fix and continues only if it meets that limit.</p>}
             {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {providerLabel(nearby.provider ?? "unknown")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
               <ul className="places">
