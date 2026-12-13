@@ -42,7 +42,77 @@ export async function getNativeCurrentPosition(): Promise<Position> {
   if (permission !== "granted") {
     throw new Error("Location permission was not granted. Allow location access in Android or iOS settings.");
   }
-  return Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+
+  return new Promise((resolve, reject) => {
+    let watchId: string | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let bestPosition: Position | null = null;
+    let lastError: Error | null = null;
+    let settled = false;
+
+    const finish = (position: Position | null, error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      const complete = () => {
+        if (position) resolve(position);
+        else reject(error ?? lastError ?? new Error("The device did not return a current location."));
+      };
+      if (!watchId) {
+        complete();
+        return;
+      }
+      void Geolocation.clearWatch({ id: watchId }).then(complete, (cleanupError: unknown) => {
+        reject(new Error(
+          `The location watch could not be stopped: ${cleanupError instanceof Error ? cleanupError.message : "unknown cleanup error"}`
+        ));
+      });
+    };
+
+    timeoutId = setTimeout(() => finish(bestPosition), 30000);
+    void Geolocation.watchPosition(
+      {
+        enableHighAccuracy: true,
+        timeout: 30000,
+        maximumAge: 0,
+        minimumUpdateInterval: 1000,
+        enableLocationFallback: true
+      },
+      (position, error) => {
+        if (error) {
+          lastError = error;
+          return;
+        }
+        const age = position ? Date.now() - position.timestamp : Infinity;
+        if (
+          !position ||
+          !Number.isFinite(position.coords.latitude) ||
+          !Number.isFinite(position.coords.longitude) ||
+          !Number.isFinite(position.coords.accuracy) ||
+          position.coords.accuracy <= 0 ||
+          !Number.isFinite(position.timestamp) ||
+          age < -60_000 ||
+          age > 2 * 60 * 1000
+        ) return;
+
+        if (!bestPosition || position.coords.accuracy < bestPosition.coords.accuracy) {
+          bestPosition = position;
+        }
+        if (position.coords.accuracy <= 100) finish(position);
+      }
+    ).then((id) => {
+      watchId = id;
+      if (settled) {
+        void Geolocation.clearWatch({ id }).catch((cleanupError: unknown) => {
+          console.error("Could not clear a completed one-time native location watch.", cleanupError);
+        });
+        return;
+      }
+      if (bestPosition?.coords.accuracy && bestPosition.coords.accuracy <= 100) finish(bestPosition);
+    }).catch((error: unknown) => {
+      finish(null, error instanceof Error ? error : new Error("Could not start native location updates."));
+    });
+  });
 }
 
 export async function watchNativePosition(

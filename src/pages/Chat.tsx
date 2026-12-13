@@ -630,6 +630,10 @@ export default function Chat() {
           ? await device.request()
           : currentLocation;
         if (!sharedCoordinates) {
+          if (locationQuestion) {
+            toast.error("Your location question was not sent because a fresh device fix is unavailable. Check location permission and device Location Services, then try again.");
+            return;
+          }
           toast.info("Your message will be sent without location because a current device fix is unavailable. The assistant may ask you to share one.");
         }
       }

@@ -216,6 +216,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const watchId = useRef<number | null>(null);
   const nativeWatchId = useRef<string | null>(null);
   const nativeBackgroundWatchId = useRef<string | null>(null);
+  const oneShotWatchCleanup = useRef<(() => void) | null>(null);
   const latestRef = useRef<LocationHistoryEntry | null>(null);
   const historyRef = useRef<LocationHistoryEntry[]>([]);
   const surroundingsFixRef = useRef<LocationFix | null>(null);
@@ -607,6 +608,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setSurroundingsError(null);
     setSurroundingsState("off");
     requestGeneration.current++;
+    oneShotWatchCleanup.current?.();
     setLoading(false);
     trackingRequestedRef.current = false;
     nativeTrackingGeneration.current++;
@@ -821,6 +823,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
       setLoading(true);
       setError(null);
       const generation = ++requestGeneration.current;
+      oneShotWatchCleanup.current?.();
       void requestNativeLocationPermission()
         .then((nativePermission) => {
           setPermission(nativePermission);
@@ -864,22 +867,67 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     setError(null);
     const generation = ++requestGeneration.current;
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        if (generation !== requestGeneration.current) { resolve(null); return; }
+    oneShotWatchCleanup.current?.();
+    let bestPosition: GeolocationPosition | null = null;
+    let lastError: string | null = null;
+    let watchId: number | null = null;
+    let timeoutId: number | null = null;
+    let settled = false;
+    const finish = (position: GeolocationPosition | null, message?: string) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      if (oneShotWatchCleanup.current === cancel) oneShotWatchCleanup.current = null;
+      if (generation !== requestGeneration.current) {
+        resolve(null);
+        return;
+      }
+      if (position) {
         const next = recordPosition(position, false);
         setLoading(false);
         resolve(next);
-      },
-      (err) => {
-        if (generation !== requestGeneration.current) { resolve(null); return; }
-        setError(MESSAGES[err.code] ?? "Could not get your location.");
-        if (err.code === 1) setPermission("denied");
+      } else {
+        setError(message ?? lastError ?? "The device did not return a current location.");
         setLoading(false);
         resolve(null);
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-    );
+      }
+    };
+    const cancel = () => finish(null, "Location request was cancelled.");
+    oneShotWatchCleanup.current = cancel;
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (position) => {
+          const age = Date.now() - position.timestamp;
+          if (
+            !Number.isFinite(position.coords.accuracy) ||
+            position.coords.accuracy <= 0 ||
+            !Number.isFinite(position.timestamp) ||
+            age < -60_000 ||
+            age > STALE_AFTER_MS
+          ) return;
+          if (!bestPosition || position.coords.accuracy < bestPosition.coords.accuracy) {
+            bestPosition = position;
+          }
+          if (position.coords.accuracy <= 100) finish(position);
+        },
+        (err) => {
+          lastError = MESSAGES[err.code] ?? "Could not get your location.";
+          if (err.code === 1) {
+            setPermission("denied");
+            finish(null, lastError);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 }
+      );
+      if (settled) {
+        navigator.geolocation.clearWatch(watchId);
+        return;
+      }
+      timeoutId = window.setTimeout(() => finish(bestPosition), 30000);
+    } catch (watchError) {
+      finish(null, watchError instanceof Error ? watchError.message : "Could not start location updates.");
+    }
   }), [recordPosition]);
 
   const startTracking = useCallback(() => {
@@ -1289,6 +1337,8 @@ export function LocationProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => {
     surroundingsRequestRef.current?.abort();
+    requestGeneration.current++;
+    oneShotWatchCleanup.current?.();
     nativeTrackingGeneration.current++;
     trackingRequestedRef.current = false;
     clearWatch(watchId);

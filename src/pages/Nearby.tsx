@@ -252,10 +252,19 @@ export default function NearbyPage() {
             <section className="nearby-control-card" aria-labelledby="nearby-tracking-title">
               <div className="nearby-control-heading">
                 <div><h3 id="nearby-tracking-title">Location tracking</h3><p className="small muted">Updates while tracking is active; it does not continuously send coordinates to chat.</p></div>
-                <span className={`status-pill ${device.trackingState === "active" ? "ready" : device.trackingState === "starting" ? "s-pending" : ""}`} role="status">
-                  {device.trackingState === "active" ? device.trackingMode === "background" ? "Background tracking" : "Tracking" : device.trackingState === "starting" ? "Starting" : device.trackingState === "paused" ? "Paused" : "Off"}
+                <span className={`status-pill ${device.trackingState === "active" ? positionIsCurrent ? "ready" : "s-pending" : device.trackingState === "starting" ? "s-pending" : ""}`} role="status">
+                  {device.trackingState === "active"
+                    ? positionIsCurrent
+                      ? device.trackingMode === "background" ? "Background tracking" : "Tracking"
+                      : device.trackingMode === "background" ? "Waiting for background fix" : "Waiting for fix"
+                    : device.trackingState === "starting" ? "Starting" : device.trackingState === "paused" ? "Paused" : "Off"}
                 </span>
               </div>
+              {device.trackingState === "active" && !positionIsCurrent && (
+                <p className="small muted" role="status">
+                  Tracking has started, but no fresh location fix has arrived yet. Keep the app open, check that device Location Services and Precise Location are enabled, and wait for a GPS update.
+                </p>
+              )}
               <div className="nearby-action-row">
                 {device.trackingState === "active" ? (
                   <button className="btn" onClick={device.pauseTracking}><Pause size={16} /> Pause tracking</button>
@@ -346,7 +355,9 @@ export default function NearbyPage() {
 
         {device.coords && locationAccuracyMeters > 1000 && (
           <Notice tone="warn">
-            This fix is approximate (±{formatDistance(Math.round(locationAccuracyMeters))}), not a precise GPS reading. Address and nearby-place lookups require accuracy within 100 m; weather can still use this approximate position. Check your browser or device location settings for more precision.
+            This fix is approximate (±{formatDistance(Math.round(locationAccuracyMeters))}), not a precise GPS reading. Address and nearby-place lookups require accuracy within 100 m; weather can still use this approximate position. {nativeApp
+              ? "Enable Precise Location for DreamLine AI in device settings, ensure Location Services are on, and try again outdoors with a clear view of the sky."
+              : "Allow precise location for this site in your browser and device settings, ensure Location Services are on, and try again outdoors with a clear view of the sky."}
           </Notice>
         )}
         <div className="nearby-secondary-controls">
