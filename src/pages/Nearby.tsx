@@ -17,6 +17,7 @@ const CATEGORIES: [string, string][] = [
 ];
 const RADII = [500, 1000, 2000, 5000];
 const MAX_NEARBY_ACCURACY_METERS = 100;
+const MAX_PRECISE_GEOCODE_ACCURACY_METERS = 500;
 const CLEAR_RESULTS_AFTER_MOVEMENT_METERS = 100;
 const CLOSE_PLACES_RADIUS_METERS = 1000;
 
@@ -74,7 +75,7 @@ export default function NearbyPage() {
   const [preciseLookup, setPreciseLookup] = useState(false);
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
   const locationAccuracyMeters = device.coords?.accuracy ?? Infinity;
-  const geocodeAccuracyLimit = preciseLookup ? 100 : 5000;
+  const geocodeAccuracyLimit = preciseLookup ? MAX_PRECISE_GEOCODE_ACCURACY_METERS : 5000;
   const nativeApp = isNativeApp();
   const wakeLockSupported = !nativeApp && typeof navigator !== "undefined" && "wakeLock" in navigator;
   const browserLocationHelp = /iPhone|iPad|iPod/i.test(navigator.userAgent)
@@ -427,7 +428,7 @@ export default function NearbyPage() {
 
         {device.coords && locationAccuracyMeters > 1000 && (
           <Notice tone="warn">
-            This fix is approximate (±{formatDistance(Math.round(locationAccuracyMeters))}), not a precise GPS reading. Address and nearby-place lookups require accuracy within 100 m; weather can still use this approximate position. {nativeApp
+            This fix is approximate (±{formatDistance(Math.round(locationAccuracyMeters))}), not a precise GPS reading. Street lookup requires accuracy within 500 m; nearby-place lookup requires 100 m or better. Weather can still use this approximate position. {nativeApp
               ? "Enable Precise Location for DreamLine AI in device settings, ensure Location Services are on, and try again outdoors with a clear view of the sky."
               : "Allow precise location for this site in your browser and device settings, ensure Location Services are on, and try again outdoors with a clear view of the sky."}
           </Notice>
@@ -465,7 +466,7 @@ export default function NearbyPage() {
         <details className="nearby-details">
           <summary>About privacy and location accuracy</summary>
           <div className="nearby-details-content">
-            <p>Location- or movement-dependent chat questions send one fresh fix with that message. Other chat messages include location only when continuous tracking is enabled. Location is not continuously streamed to the AI or saved in conversation history.</p>
+            <p>Location- or movement-dependent chat questions send one fresh fix with that message. Other chat messages include location only when continuous tracking is enabled. Location is not continuously streamed to the AI; a “Where am I?” reply includes and saves coordinates, while location metadata is not saved.</p>
             <p>{nativeApp
               ? "Background tracking depends on operating-system permissions, notifications, and battery policy. It may stop after force-quit or system restrictions; foreground tracking is used when background access is unavailable."
               : "Browser tracking pauses while this tab is hidden and resumes when it becomes visible. A screen wake lock cannot keep location active while the browser is in the background."}</p>
@@ -493,11 +494,11 @@ export default function NearbyPage() {
             </div>
             <label className="check">
               <input type="checkbox" checked={preciseLookup} onChange={(event) => setPreciseLookup(event.target.checked)} />
-              <span>Use precise address lookup (sends full coordinates to configured geocoding providers until one returns an address)</span>
+              <span>Use precise address lookup (sends full coordinates to configured geocoding providers, then the rate-limited OpenStreetMap fallback if needed)</span>
             </label>
             <details className="nearby-details">
               <summary>What gets shared and lookup limits</summary>
-              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 100 m, sends full coordinates to the configured location providers as needed, and may still return only an approximate place.</p>
+              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 500 m, sends full coordinates to configured location providers as needed, and may still return only an approximate place. Nearby search remains limited to fixes accurate to 100 m or better. The public OpenStreetMap fallback is paced to one request per second and may be unavailable or rate-limited.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span><br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
             {place && preciseLookup && place.precision !== "address" && (

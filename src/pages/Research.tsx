@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { FileSearch, Link2, Telescope } from "lucide-react";
+import { FileSearch, Link2, MapPin, Search, Telescope } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { timeAgo } from "../lib/format";
-import type { Extraction, ResearchStatus, ResearchTask } from "../lib/types";
+import type { Extraction, PlaceResearchResult, ResearchStatus, ResearchTask } from "../lib/types";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import Markdown from "../components/Markdown";
 import SourcesDropdown from "../components/SourcesDropdown";
 import { ConfirmDialog, EmptyState, Notice, PageHead, Spinner } from "../components/ui";
+import JobFinder from "./JobFinder";
 
 interface Stored { id: string; input: string; model: "mini" | "pro"; createdAt: string }
 const FINAL = new Set(["completed", "failed"]);
@@ -27,6 +28,9 @@ export default function Research() {
   const [model, setModel] = useState<"mini" | "pro">("mini");
   const [starting, setStarting] = useState(false);
   const [confirmPro, setConfirmPro] = useState(false);
+  const [placeQuery, setPlaceQuery] = useState("");
+  const [placeBusy, setPlaceBusy] = useState(false);
+  const [placeResult, setPlaceResult] = useState<PlaceResearchResult | null>(null);
   const idem = useRef<{ sig: string; key: string } | null>(null);
 
   useEffect(() => { api<ResearchStatus>("/research/status").then(setStatus).catch(() => setStatus(null)); }, []);
@@ -101,6 +105,24 @@ export default function Research() {
     finally { setStarting(false); }
   }
 
+  async function searchPlaces(e: FormEvent) {
+    e.preventDefault();
+    const query = placeQuery.trim();
+    if (!query || !status?.enabled || placeBusy) return;
+    setPlaceBusy(true);
+    setPlaceResult(null);
+    try {
+      setPlaceResult(await api<PlaceResearchResult>("/research/places", {
+        method: "POST",
+        body: { query }
+      }));
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Could not research that place or address.");
+    } finally {
+      setPlaceBusy(false);
+    }
+  }
+
   const current = selected ? tasks[selected] : null;
 
   return (
@@ -114,11 +136,59 @@ export default function Research() {
         </div>
       )}
 
+      <JobFinder enabled={status?.enabled} />
+
+      <section className="panel stack">
+        <h2><MapPin size={18} /> Live places and addresses</h2>
+        <p className="muted small">Search configured live web providers for a named place, business, landmark, or address. Results are source snippets, not confirmed map listings or verified opening hours. Your query is sent to each configured provider; provider fees or rate limits may apply. Limited to 10 searches per hour.</p>
+        {!status?.enabled && <Notice tone="warn">Live place research is unavailable until a web-search provider is configured.</Notice>}
+        <form className="row wrap" onSubmit={searchPlaces}>
+          <input className="input grow" value={placeQuery} maxLength={500} onChange={(event) => setPlaceQuery(event.target.value)}
+            placeholder="e.g. pharmacies near Kotu, or the address of a named business" aria-label="Place or address to research" />
+          <button className="btn primary" disabled={!placeQuery.trim() || placeBusy || !status?.enabled}>
+            {placeBusy ? <Spinner label="Searching providers" /> : <><Search size={16} /> Search live sources</>}
+          </button>
+        </form>
+        {placeResult && (
+          <div className="stack">
+            <div className="row wrap">
+              <span className="small muted">Searched {new Date(placeResult.searchedAt).toLocaleString()}</span>
+              {placeResult.providers.map((provider) => (
+                <span key={provider.id} className={`pill ${provider.status === "searched" ? "ok" : "off"}`}>
+                  {provider.name}: {provider.status === "searched" ? `${provider.resultCount} results` : `unavailable (${provider.errorCode ?? "error"})`}
+                </span>
+              ))}
+            </div>
+            {placeResult.partial && <Notice tone="warn">Some providers did not return results. Findings may be incomplete.</Notice>}
+            {!placeResult.sources.length ? <Notice tone="warn">No usable live source snippets were returned for this search.</Notice> : (
+              <ul className="places">
+                {placeResult.sources.map((source) => (
+                  <li key={`${source.provider}:${source.url}`}>
+                    <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
+                    <span className="small muted">{source.provider}{source.publishedAt ? ` · Provider date: ${new Date(source.publishedAt).toLocaleDateString()}` : ""}</span>
+                    <p className="small">{source.content}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
       <div className="grid-2">
         <section className="panel stack">
           <h2><Telescope size={18} /> Deep research</h2>
-          <p className="muted small">Runs in the background and returns a cited report. “Mini” is quicker and cheaper; “Pro” goes deeper. Limited to 3 new tasks per hour.</p>
-          {status && !status.deepResearchEnabled && <Notice tone="warn">Deep research is not configured on the server.</Notice>}
+          <p className="muted small">Uses Tavily Deep Research when configured, enriched with live evidence from all configured search providers. Without Tavily, it returns an attributed multi-provider source report. Search queries are sent to each configured provider; provider fees and rate limits may apply. Limited to 3 new tasks per hour.</p>
+          {status && !status.deepResearchEnabled && <Notice tone="warn">Deep Research is not configured on the server.</Notice>}
+          {status?.deepResearchProviders?.length ? (
+            <div className="row wrap" aria-label="Research provider availability">
+              {status.deepResearchProviders.map((provider) => (
+                <span key={`${provider.type}:${provider.id}`} className={`pill ${provider.configured ? "ok" : "off"}`}>
+                  {provider.name}: {provider.configured ? "available" : "not configured"}
+                </span>
+              ))}
+            </div>
+          ) : null}
           <form className="stack" onSubmit={start}>
             <label className="field">What should be researched?
               <textarea className="textarea" rows={4} value={input} maxLength={4000} onChange={(e) => setInput(e.target.value)}
@@ -175,7 +245,7 @@ export default function Research() {
           onConfirm={() => { setConfirmPro(false); void submit(true); }}
           onCancel={() => setConfirmPro(false)}
         >
-          <p>Pro research can use substantially more provider credits than Mini. Check the current Tavily pricing and confirm only if you accept the possible cost.</p>
+          <p>Pro research may use substantially more provider credits than Mini. Check the current provider pricing and confirm only if you accept the possible cost. Configured search providers may also charge for their searches.</p>
         </ConfirmDialog>
       )}
     </div>

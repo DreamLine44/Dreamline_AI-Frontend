@@ -24,11 +24,45 @@ export interface Activity { id: string; title: string; notes: string; status: Ac
 export interface ResearchStatus {
   enabled: boolean; provider: string | null; websiteExtractionEnabled: boolean;
   deepResearchEnabled: boolean; deepResearchProvider: string | null;
+  providers?: { id: string; name: string; configured: boolean }[];
+  deepResearchProviders?: { id: string; name: string; type: "deep" | "search"; configured: boolean }[];
+}
+export interface PlaceResearchResult {
+  query: string;
+  searchedAt: string;
+  partial: boolean;
+  providers: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
+  sources: (Source & { content: string })[];
+}
+export interface JobOpportunity {
+  title: string;
+  employer: string | null;
+  location: string | null;
+  requestedLocation: string;
+  recruitingStatus: "open_claimed" | "closed_claimed" | "unverified";
+  recruitingEvidence: string | null;
+  deadline: string | null;
+  deadlineAt: string | null;
+  deadlinePassed: boolean;
+  salary: string | null;
+  contacts: { emails: string[]; phones: string[] };
+  excerpt: string;
+  source: { title: string; url: string; provider: string; pageRead: boolean; publishedAt?: string };
+}
+export interface JobSearchResult {
+  role: string;
+  location: string;
+  searchedAt: string;
+  pageReads: { attempted: number; succeeded: number; provider: string | null };
+  opportunities: JobOpportunity[];
+  providers: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
+  notice: string;
 }
 export type TaskStatus = "submitting" | "pending" | "in_progress" | "completed" | "failed";
 export interface ResearchTask {
   id: string; input: string; model: "mini" | "pro"; status: TaskStatus; createdAt: string; updatedAt: string;
-  report?: string; sources?: Source[]; usageCredits?: number; errorCode?: string;
+  report?: string; sources?: Source[]; providers?: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
+  usageCredits?: number; errorCode?: string;
 }
 export interface Extraction {
   provider: string; content: string; truncated: boolean; extractedAt: string; trustNotice: string;

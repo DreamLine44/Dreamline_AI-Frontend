@@ -602,13 +602,13 @@ export default function Composer(p: ComposerProps) {
           <MenuSep />
           <MenuLabel>For this message only</MenuLabel>
           <MenuToggle icon={<Globe size={17} />} checked={p.research} onChange={p.setResearch} disabled={!p.canResearch || p.sending}
-            hint={p.canResearch ? "Search the web once; nearby-place requests use mapped listings (20 searches per hour)" : "Not configured on the server"}>Web research</MenuToggle>
+            hint={p.canResearch ? "Search all configured web providers once; your message and recent context are shared with each. Provider fees and limits may apply." : "Not configured on the server"}>Web research</MenuToggle>
           <MenuToggle icon={<MapPin size={17} />} checked={p.location} onChange={() => { setMenu(null); p.toggleLocation(); }} disabled={p.sending || p.locating}
             hint={p.locating ? "Finding your position…" : "Share current location with this message; location-aware questions also request a fresh fix"}>Location</MenuToggle>
           <MenuSep />
           <MenuLabel>Keep on until you turn it off</MenuLabel>
           <MenuToggle icon={<Globe size={17} />} checked={p.alwaysResearch} onChange={p.setAlwaysResearch} disabled={p.sending || !p.alwaysResearchReady || (!p.canResearch && !p.alwaysResearch)}
-            hint={p.canResearch ? "Search sent messages; nearby-place requests use mapped listings. Capped at 20/hour; provider credits or charges may apply." : "Not configured on the server"}>Always research</MenuToggle>
+            hint={p.canResearch ? "Search all configured web providers when useful. Your message and recent context are shared with each; capped at 20 requests/hour, and provider credits or charges may apply." : "Not configured on the server"}>Always research</MenuToggle>
           <MenuToggle icon={<MapPin size={17} />} checked={p.alwaysLocation} onChange={() => { setMenu(null); p.toggleAlwaysLocation(); }} disabled={p.sending || p.locating}
             hint={p.locating ? "Getting your current position…" : "Shares fresh fixes with every message; location-aware questions request one fix even when this is off. Tracking pauses when this tab is hidden"}>Always share location</MenuToggle>
         </Menu>
