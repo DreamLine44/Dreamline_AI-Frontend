@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  Archive, ArchiveRestore, Check, ChevronsUpDown, ClipboardList, FileSearch, Globe2, ImagePlus, LogOut, Menu as MenuIcon, MessageSquarePlus, Monitor, Moon,
+  Archive, ArchiveRestore, Check, ChevronsUpDown, ClipboardList, FileSearch, Globe2, ImagePlus, LogOut, Map as MapIcon, Menu as MenuIcon, MessageSquarePlus, Monitor, Moon,
   MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Search, Settings, ShieldCheck, Sun, Trash2, X
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -21,6 +21,7 @@ const TOOLS = [
   { to: "/plans", label: "Plans", icon: ClipboardList },
   { to: "/research", label: "Research", icon: FileSearch },
   { to: "/nearby", label: "Nearby", icon: Globe2 },
+  { to: "/nearby?map=1", label: "Map", icon: MapIcon },
   { to: "/images", label: "Images", icon: ImagePlus },
   { to: "/audit", label: "Project audit", icon: ShieldCheck },
   { to: "/settings", label: "Settings", icon: Settings }
@@ -48,7 +49,7 @@ export default function AppShell() {
   const [accountMenu, setAccountMenu] = useState<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setDrawer(false), [location.pathname]);
+  useEffect(() => setDrawer(false), [location.pathname, location.search]);
 
   useEffect(() => {
     if (!showArchived) return;
@@ -160,7 +161,15 @@ export default function AppShell() {
 
         <nav className="tools" aria-label="Tools">
           {TOOLS.map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} to={to} className={({ isActive }) => (isActive ? "active" : "")}><Icon size={17} aria-hidden /> {label}</NavLink>
+            <NavLink
+              key={to}
+              to={to}
+              className={({ isActive }) => (
+                isActive && (to !== "/nearby" || location.search !== "?map=1") ? "active" : ""
+              )}
+            >
+              <Icon size={17} aria-hidden /> {label}
+            </NavLink>
           ))}
         </nav>
 

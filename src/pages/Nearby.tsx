@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Activity, CloudSun, Compass, ExternalLink, LocateFixed, Map as MapIcon, MapPin, Navigation, Pause, Play, RefreshCw, Square, Store, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { formatDistance } from "../lib/format";
@@ -53,6 +54,7 @@ function movedBeyondReliableThreshold(
 export default function NearbyPage() {
   const toast = useToast();
   const device = useDeviceLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [busy, setBusy] = useState<string | null>(null);
   const [place, setPlace] = useState<Geocode | null>(null);
   const [weather, setWeather] = useState<Weather | null>(null);
@@ -65,6 +67,7 @@ export default function NearbyPage() {
   const [mapError, setMapError] = useState<string | null>(null);
   const nearbyRequestGeneration = useRef(0);
   const mapRequestGeneration = useRef(0);
+  const mapRouteHandled = useRef(false);
   const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
   const [category, setCategory] = useState("places");
   const [radius, setRadius] = useState(5000);
@@ -199,7 +202,21 @@ export default function NearbyPage() {
     setMapOpen(false);
     setMapLoading(false);
     setMapError(null);
+    if (searchParams.has("map")) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("map");
+      setSearchParams(nextParams, { replace: true });
+    }
   }
+  useEffect(() => {
+    if (searchParams.get("map") !== "1") {
+      mapRouteHandled.current = false;
+      return;
+    }
+    if (mapRouteHandled.current) return;
+    mapRouteHandled.current = true;
+    void openLocationMap();
+  }, [searchParams, setSearchParams]);
   async function refreshMapLocation() {
     const requestId = ++mapRequestGeneration.current;
     setMapError(null);
