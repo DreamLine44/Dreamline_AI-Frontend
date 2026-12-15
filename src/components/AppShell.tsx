@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  Archive, ArchiveRestore, Check, ChevronsUpDown, ClipboardList, FileSearch, Globe2, ImagePlus, LogOut, Map as MapIcon, Menu as MenuIcon, MessageSquarePlus, Monitor, Moon,
+  Archive, ArchiveRestore, Brain, Check, ChevronsUpDown, ClipboardList, FileSearch, Globe2, ImagePlus, LogOut, Map as MapIcon, Menu as MenuIcon, MessageSquarePlus, Monitor, Moon,
   MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Search, Settings, ShieldCheck, Sun, Trash2, X
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -19,6 +19,7 @@ interface SearchResult { conversation: Conversation; message: Message | null; sn
 
 const TOOLS = [
   { to: "/plans", label: "Plans", icon: ClipboardList },
+  { to: "/life", label: "My Life", icon: Brain },
   { to: "/research", label: "Research", icon: FileSearch },
   { to: "/nearby", label: "Nearby", icon: Globe2 },
   { to: "/nearby?map=1", label: "Map", icon: MapIcon },

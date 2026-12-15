@@ -10,6 +10,7 @@ import { Spinner } from "./components/ui";
 import Login from "./pages/Login";
 import Chat from "./pages/Chat";
 import Plans from "./pages/Plans";
+import Life from "./pages/Life";
 import Research from "./pages/Research";
 import Nearby from "./pages/Nearby";
 import Images from "./pages/Images";
@@ -29,6 +30,7 @@ function Gate() {
           <Route path="chat" element={<Chat />} />
           <Route path="chat/:id" element={<Chat />} />
           <Route path="plans" element={<Plans />} />
+          <Route path="life" element={<Life />} />
           <Route path="research" element={<Research />} />
           <Route path="nearby" element={<Nearby />} />
           <Route path="images" element={<Images />} />

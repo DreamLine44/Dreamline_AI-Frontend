@@ -20,6 +20,17 @@ export interface TurnDone {
 
 export type ActivityStatus = "planned" | "in_progress" | "paused" | "completed";
 export interface Activity { id: string; title: string; notes: string; status: ActivityStatus; createdAt: string; updatedAt: string }
+export type LifeMemoryCategory = "profile" | "value" | "preference" | "experience" | "milestone" | "dream" | "goal" | "plan" | "reflection";
+export interface LifeMemory {
+  id: string;
+  title: string;
+  content: string;
+  category: LifeMemoryCategory;
+  occurredAt: string | null;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface ResearchStatus {
   enabled: boolean; provider: string | null; websiteExtractionEnabled: boolean;

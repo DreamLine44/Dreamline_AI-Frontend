@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, Download, FileUp, MoreHorizontal, Moon, Pencil, Sun, Trash2 } from "lucide-react";
 import { api, apiStream, ApiError } from "../lib/api";
 import { readSse } from "../lib/sse";
 import { readEnglishTextOnDevice } from "../lib/onDeviceOcr";
 import { STATUS_LABEL, useServiceStatus, type ServiceStatus } from "../lib/useServiceStatus";
 import { downloadText, firstName, greeting, slugify } from "../lib/format";
-import type { Conversation, Coordinates, Message, ResearchStatus, TurnDone } from "../lib/types";
+import type { Conversation, Coordinates, LifeMemory, LifeMemoryCategory, Message, ResearchStatus, TurnDone } from "../lib/types";
 import { useAuth } from "../context/AuthContext";
 import { useChats } from "../context/ChatsContext";
 import { usePrefs, type VoiceLanguage } from "../context/PreferencesContext";
@@ -173,6 +173,7 @@ const consentRemembered = () => { try { return sessionStorage.getItem(CONSENT_KE
 export default function Chat() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const toast = useToast();
   const { user } = useAuth();
   const draftKey = `dreamline.draft.${user?.id ?? "unknown"}.${id ?? "new"}`;
@@ -188,6 +189,8 @@ export default function Chat() {
   const [olderCursor, setOlderCursor] = useState<number | null>(null);
   const [loadingThread, setLoadingThread] = useState(false);
   const [threadError, setThreadError] = useState<string | null>(null);
+  const [memoryDraft, setMemoryDraft] = useState<{ title: string; content: string; category: LifeMemoryCategory } | null>(null);
+  const [savingMemory, setSavingMemory] = useState(false);
 
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -224,6 +227,7 @@ export default function Chat() {
   const dragDepth = useRef(0);
   const speechUtterance = useRef<SpeechSynthesisUtterance | null>(null);
   const voiceCallActiveRef = useRef(false);
+  const lifePromptHandled = useRef(false);
 
   function stopSpeaking() {
     const wasSpeaking = speechUtterance.current !== null || speakingMessageKey !== null;
@@ -329,6 +333,16 @@ export default function Chat() {
       else localStorage.removeItem(draftKey);
     } catch { /* storage blocked */ }
   }, [draftKey, loadedDraftKey, text, researchMode]);
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get("life") !== "1") {
+      lifePromptHandled.current = false;
+      return;
+    }
+    if (loadedDraftKey !== draftKey || lifePromptHandled.current) return;
+    lifePromptHandled.current = true;
+    setText("Based on what I have saved in My Life, help me decide what to do next. What should I do now, and what are some realistic possibilities for my future?");
+    navigate(location.pathname, { replace: true });
+  }, [draftKey, loadedDraftKey, location.pathname, location.search, navigate]);
 
   /* --------------------------------- open thread ------------------------------- */
   useEffect(() => {
@@ -667,6 +681,29 @@ export default function Chat() {
     void runTurn(turn);
   }
 
+  function rememberMessage(content: string) {
+    const title = content.replace(/\s+/g, " ").trim().split(/[.!?]/, 1)[0].slice(0, 120);
+    setMemoryDraft({ title: title || "Personal reflection", content, category: "reflection" });
+  }
+
+  async function saveMemory(event: FormEvent) {
+    event.preventDefault();
+    if (!memoryDraft || savingMemory) return;
+    setSavingMemory(true);
+    try {
+      await api<{ memory: LifeMemory }>("/life/memories", {
+        method: "POST",
+        body: memoryDraft
+      });
+      setMemoryDraft(null);
+      toast.success("Saved to My Life.");
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Could not save this memory.");
+    } finally {
+      setSavingMemory(false);
+    }
+  }
+
   async function toggleAlwaysLocation() {
     if (device.alwaysShareLocation) {
       device.disableAlwaysShareLocation();
@@ -922,6 +959,7 @@ export default function Chat() {
             <MessageView key={m.key} message={m}
               onEdit={sending || m.key.startsWith("u-") ? undefined : (content) => void editMessage(m.key, content)}
               onDelete={sending || m.key.startsWith("u-") ? undefined : () => void deleteMessage(m.key)}
+              onRemember={rememberMessage}
               onRetry={m.key === lastKey && !sending && lastTurn.current ? () => void runTurn(lastTurn.current!, m.key) : undefined}
               onDismiss={m.key === lastKey && !sending ? () => dismissMessage(m.key) : undefined}
               onSpeak={() => speakReply(m.content, m.key)}
@@ -947,6 +985,43 @@ export default function Chat() {
         {composer}
       </div>
 
+      {memoryDraft && (
+        <Modal title="Save to My Life" wide onClose={() => { if (!savingMemory) setMemoryDraft(null); }} footer={
+          <>
+            <button className="btn ghost" type="button" disabled={savingMemory} onClick={() => setMemoryDraft(null)}>Cancel</button>
+            <button className="btn primary" type="submit" form="chat-life-memory-form" disabled={savingMemory || !memoryDraft.title.trim() || !memoryDraft.content.trim()}>
+              {savingMemory ? <Spinner label="Saving" /> : "Save memory"}
+            </button>
+          </>
+        }>
+          <form id="chat-life-memory-form" className="stack" onSubmit={saveMemory}>
+            <p className="small muted">Only this selected message will be saved. You can edit or delete it later in My Life.</p>
+            <label className="field">Category
+              <select className="select" value={memoryDraft.category}
+                onChange={(event) => setMemoryDraft((current) => current && ({ ...current, category: event.target.value as LifeMemoryCategory }))}>
+                <option value="profile">About me</option>
+                <option value="value">Values</option>
+                <option value="preference">Preferences</option>
+                <option value="experience">Experience</option>
+                <option value="milestone">Milestone</option>
+                <option value="dream">Dream</option>
+                <option value="goal">Goal</option>
+                <option value="plan">Plan</option>
+                <option value="reflection">Reflection</option>
+              </select>
+            </label>
+            <label className="field">Title
+              <input className="input" value={memoryDraft.title} maxLength={120} required
+                onChange={(event) => setMemoryDraft((current) => current && ({ ...current, title: event.target.value }))} />
+            </label>
+            <label className="field">Memory
+              <textarea className="textarea" rows={6} value={memoryDraft.content} maxLength={3000} required
+                onChange={(event) => setMemoryDraft((current) => current && ({ ...current, content: event.target.value }))} />
+              <small className="muted">{memoryDraft.content.length}/3000 characters. Avoid saving passwords or secrets.</small>
+            </label>
+          </form>
+        </Modal>
+      )}
       {pendingTurn && <FileConsent files={pendingTurn.files} onCancel={() => setPendingTurn(null)}
         onConfirm={(remember) => { if (remember) { try { sessionStorage.setItem(CONSENT_KEY, "1"); } catch { /* storage blocked */ } } startTurn(pendingTurn); }} />}
       {cameraOpen && <CameraInspect onClose={() => setCameraOpen(false)} onCaptured={onCameraCaptured} />}
