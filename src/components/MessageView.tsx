@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Brain, Check, Copy, FileText, Pencil, RotateCcw, Trash2, Volume2, VolumeX } from "lucide-react";
+import { Check, Copy, FileText, Pencil, RotateCcw, Trash2, Volume2, VolumeX } from "lucide-react";
 import type { TurnResult } from "../lib/types";
 import { usePrefs } from "../context/PreferencesContext";
 import Markdown from "./Markdown";
@@ -28,7 +28,7 @@ export function splitAttachments(content: string): { text: string; names: string
   return { text, names };
 }
 
-export default function MessageView({ message, onEdit, onDelete, onRetry, onDismiss, onSpeak, onStopSpeaking, onRemember, speaking }: {
+export default function MessageView({ message, onEdit, onDelete, onRetry, onDismiss, onSpeak, onStopSpeaking, speaking }: {
   message: UiMessage;
   /** Called with corrected text for the saved user message. */
   onEdit?: (text: string) => void;
@@ -37,7 +37,6 @@ export default function MessageView({ message, onEdit, onDelete, onRetry, onDism
   onDismiss?: () => void;
   onSpeak?: () => void;
   onStopSpeaking?: () => void;
-  onRemember?: (content: string) => void;
   speaking?: boolean;
 }) {
   const { prefs } = usePrefs();
@@ -102,9 +101,6 @@ export default function MessageView({ message, onEdit, onDelete, onRetry, onDism
         {settled && !editing && (
           <div className="msg-foot">
             {text && <button className="icon-btn sm" onClick={copy} aria-label="Copy message" title="Copy">{copied ? <Check size={15} /> : <Copy size={15} />}</button>}
-            {mine && onRemember && text && text.length <= 3000 && (
-              <button className="icon-btn sm" onClick={() => onRemember(text)} aria-label="Save message to My Life" title="Save to My Life"><Brain size={15} /></button>
-            )}
             {mine && onEdit && text && <button className="icon-btn sm" onClick={startEdit} aria-label="Edit message" title="Edit"><Pencil size={15} /></button>}
             {mine && onDelete && <button className="icon-btn sm" onClick={() => setConfirmDelete(true)} aria-label="Delete message" title="Delete"><Trash2 size={15} /></button>}
             {!mine && failed && onRetry && <button className="btn ghost sm" onClick={onRetry}><RotateCcw size={14} /> Try again</button>}

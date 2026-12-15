@@ -30,7 +30,9 @@ function Gate() {
           <Route path="chat" element={<Chat />} />
           <Route path="chat/:id" element={<Chat />} />
           <Route path="plans" element={<Plans />} />
-          <Route path="life" element={<Life />} />
+          <Route path="life" element={<Chat lifeGuide />} />
+          <Route path="life/chat/:id" element={<Chat lifeGuide />} />
+          <Route path="life/memories" element={<Life />} />
           <Route path="research" element={<Research />} />
           <Route path="nearby" element={<Nearby />} />
           <Route path="images" element={<Images />} />

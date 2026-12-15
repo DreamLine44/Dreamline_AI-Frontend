@@ -364,6 +364,11 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .nearby-map-legend { display: flex; flex-wrap: wrap; gap: .45rem 1rem; color: var(--ink-2); font-size: .78rem; }
 .nearby-map-legend span { display: inline-flex; align-items: center; gap: .35rem; }
 .nearby-map-legend i { width: 11px; height: 11px; flex: none; border-radius: 50%; }
+.drag-instruction { padding: .6rem .8rem; border-radius: var(--r-md); background: var(--primary-soft); color: var(--ink); font-size: .85rem; }
+.confirmed-location { padding: .6rem .8rem; border-radius: var(--r-md); background: var(--ok-soft); color: var(--ink); font-size: .85rem; font-family: var(--mono); }
+.leaflet-div-icon.device-pin-icon { background: transparent; border: 0; }
+.device-pin-dot { display: block; width: 18px; height: 18px; border-radius: 50%; background: #4285f4; border: 3px solid #fff; box-shadow: 0 0 0 2px #4285f4, 0 2px 6px rgb(0 0 0 / 35%); cursor: grab; }
+.device-pin-dot:active { cursor: grabbing; }
 .nearby-map-attributions { display: flex; flex-wrap: wrap; gap: .25rem .8rem; font-size: .75rem; }
 .map-legend-device { border: 2px solid #fff; background: #4285f4; box-shadow: 0 0 0 1px #4285f4; }
 .map-legend-accuracy { background: rgb(59 130 246 / 28%); border: 1px solid #2563eb; }

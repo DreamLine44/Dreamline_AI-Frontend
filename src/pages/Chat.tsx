@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, Download, FileUp, MoreHorizontal, Moon, Pencil, Sun, Trash2 } from "lucide-react";
 import { api, apiStream, ApiError } from "../lib/api";
 import { readSse } from "../lib/sse";
 import { readEnglishTextOnDevice } from "../lib/onDeviceOcr";
 import { STATUS_LABEL, useServiceStatus, type ServiceStatus } from "../lib/useServiceStatus";
 import { downloadText, firstName, greeting, slugify } from "../lib/format";
-import type { Conversation, Coordinates, LifeMemory, LifeMemoryCategory, Message, ResearchStatus, TurnDone } from "../lib/types";
+import type { Conversation, Coordinates, Message, ResearchStatus, TurnDone } from "../lib/types";
 import { useAuth } from "../context/AuthContext";
 import { useChats } from "../context/ChatsContext";
 import { usePrefs, type VoiceLanguage } from "../context/PreferencesContext";
@@ -44,6 +44,11 @@ const SUGGESTIONS = [
   "Review the file I attach and tell me what to fix.",
   "What should I check before a day outdoors?"
 ];
+const LIFE_SUGGESTIONS = [
+  "I want to tell you about my background and what matters to me.",
+  "My skills are … Help me think about how I could use them.",
+  "I feel unsure about what to do next. Help me sort through it."
+];
 
 interface Turn {
   content: string;
@@ -54,6 +59,7 @@ interface Turn {
     movementSource: "location_speed" | "location_delta" | "unknown";
     speedKmh: number | null;
     headingDegrees: number | null;
+    userConfirmed?: boolean;
   }) | null;
   responseLanguage: VoiceLanguage;
   researchMode?: "auto" | "search" | "extract";
@@ -154,6 +160,7 @@ function locationContextFor(location: LocationFix): NonNullable<Turn["coords"]> 
     timestamp: location.timestamp,
     movementState: location.movementState,
     movementSource: location.movementSource,
+    ...(location.userConfirmed ? { userConfirmed: true } : {}),
     speedKmh,
     headingDegrees: location.accuracy <= 100 && typeof location.speed === "number" &&
         location.speed >= 0.5 && typeof location.heading === "number" &&
@@ -170,12 +177,14 @@ const toUi = (m: Message): UiMessage => ({
 });
 const consentRemembered = () => { try { return sessionStorage.getItem(CONSENT_KEY) === "1"; } catch { return false; } };
 
-export default function Chat() {
+export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const lifeMode = lifeGuide;
   const toast = useToast();
   const { user } = useAuth();
+  const lifeConversationKey = `dreamline.life.conversation.${user?.id ?? "unknown"}`;
   const draftKey = `dreamline.draft.${user?.id ?? "unknown"}.${id ?? "new"}`;
   const alwaysResearchPreferenceKey = `dreamline.research.always.${user?.id ?? "unknown"}`;
   const device = useDeviceLocation();
@@ -189,8 +198,6 @@ export default function Chat() {
   const [olderCursor, setOlderCursor] = useState<number | null>(null);
   const [loadingThread, setLoadingThread] = useState(false);
   const [threadError, setThreadError] = useState<string | null>(null);
-  const [memoryDraft, setMemoryDraft] = useState<{ title: string; content: string; category: LifeMemoryCategory } | null>(null);
-  const [savingMemory, setSavingMemory] = useState(false);
 
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -227,7 +234,6 @@ export default function Chat() {
   const dragDepth = useRef(0);
   const speechUtterance = useRef<SpeechSynthesisUtterance | null>(null);
   const voiceCallActiveRef = useRef(false);
-  const lifePromptHandled = useRef(false);
 
   function stopSpeaking() {
     const wasSpeaking = speechUtterance.current !== null || speakingMessageKey !== null;
@@ -334,15 +340,32 @@ export default function Chat() {
     } catch { /* storage blocked */ }
   }, [draftKey, loadedDraftKey, text, researchMode]);
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("life") !== "1") {
-      lifePromptHandled.current = false;
+    if (new URLSearchParams(location.search).get("life") === "1" && !lifeGuide) {
+      navigate("/life", { replace: true });
       return;
     }
-    if (loadedDraftKey !== draftKey || lifePromptHandled.current) return;
-    lifePromptHandled.current = true;
-    setText("Based on what I have saved in My Life, help me decide what to do next. What should I do now, and what are some realistic possibilities for my future?");
-    navigate(location.pathname, { replace: true });
-  }, [draftKey, loadedDraftKey, location.pathname, location.search, navigate]);
+    if (!lifeGuide || id) return;
+    try {
+      const savedId = localStorage.getItem(lifeConversationKey);
+      if (savedId) {
+        void api<{ conversation: Conversation }>(`/conversations/${encodeURIComponent(savedId)}?limit=1`)
+          .then(({ conversation }) => {
+            if (conversation.kind === "life") {
+              navigate(`/life/chat/${encodeURIComponent(savedId)}`, { replace: true });
+            } else {
+              localStorage.removeItem(lifeConversationKey);
+            }
+          })
+          .catch((error) => {
+            if (error instanceof ApiError && error.status === 404) {
+              localStorage.removeItem(lifeConversationKey);
+              return;
+            }
+            toast.error(error instanceof ApiError ? error.message : "Could not open your saved Life Guide conversation.");
+          });
+      }
+    } catch { /* start a new Life Guide conversation when local storage is unavailable */ }
+  }, [id, lifeConversationKey, lifeGuide, location.search, navigate, toast]);
 
   /* --------------------------------- open thread ------------------------------- */
   useEffect(() => {
@@ -356,11 +379,24 @@ export default function Chat() {
     const ctrl = new AbortController();
     setLoadingThread(true);
     api<{ conversation: Conversation; messages: Message[]; nextBefore: number | null }>(`/conversations/${id}?limit=100`, { signal: ctrl.signal })
-      .then((d) => { setThreadConv(d.conversation); setMessages(d.messages.map(toUi)); setOlderCursor(d.nextBefore); stick.current = true; })
+      .then((d) => {
+        if (d.conversation.kind === "life" && !lifeGuide) {
+          navigate(`/life/chat/${id}`, { replace: true });
+          return;
+        }
+        if (d.conversation.kind !== "life" && lifeGuide) {
+          navigate(`/chat/${id}`, { replace: true });
+          return;
+        }
+        setThreadConv(d.conversation);
+        setMessages(d.messages.map(toUi));
+        setOlderCursor(d.nextBefore);
+        stick.current = true;
+      })
       .catch((e) => { if ((e as Error).name !== "AbortError") setThreadError(e instanceof ApiError ? e.message : "Could not open this conversation."); })
       .finally(() => setLoadingThread(false));
     return () => ctrl.abort();
-  }, [id]);
+  }, [id, lifeGuide, navigate]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -681,29 +717,6 @@ export default function Chat() {
     void runTurn(turn);
   }
 
-  function rememberMessage(content: string) {
-    const title = content.replace(/\s+/g, " ").trim().split(/[.!?]/, 1)[0].slice(0, 120);
-    setMemoryDraft({ title: title || "Personal reflection", content, category: "reflection" });
-  }
-
-  async function saveMemory(event: FormEvent) {
-    event.preventDefault();
-    if (!memoryDraft || savingMemory) return;
-    setSavingMemory(true);
-    try {
-      await api<{ memory: LifeMemory }>("/life/memories", {
-        method: "POST",
-        body: memoryDraft
-      });
-      setMemoryDraft(null);
-      toast.success("Saved to My Life.");
-    } catch (error) {
-      toast.error(error instanceof ApiError ? error.message : "Could not save this memory.");
-    } finally {
-      setSavingMemory(false);
-    }
-  }
-
   async function toggleAlwaysLocation() {
     if (device.alwaysShareLocation) {
       device.disableAlwaysShareLocation();
@@ -743,6 +756,7 @@ export default function Chat() {
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const patch = (fn: (m: UiMessage) => UiMessage) => setMessages((prev) => prev.map((m) => (m.key === botKey ? fn(m) : m)));
     let answer = "";
     let completedTurn: TurnDone | null = null;
@@ -750,12 +764,19 @@ export default function Chat() {
     try {
       let conversationId = id;
       if (!conversationId) {
-        const created = await api<{ conversation: Conversation }>("/conversations", { method: "POST", body: {} });
+        const created = await api<{ conversation: Conversation }>("/conversations", {
+          method: "POST",
+          body: lifeMode ? { title: "My Life Guide", kind: "life" } : {}
+        });
         conversationId = created.conversation.id;
+        if (lifeMode) {
+          try { localStorage.setItem(lifeConversationKey, conversationId); }
+          catch { /* the current Life Guide thread still works for this visit */ }
+        }
         justCreated.current = conversationId;
         setStartedHere(true);
         chats.touch(created.conversation);
-        navigate(`/chat/${conversationId}`, { replace: true });
+        navigate(lifeMode ? `/life/chat/${conversationId}` : `/chat/${conversationId}`, { replace: true });
       }
 
       let retryMessageId: string | undefined;
@@ -774,6 +795,7 @@ export default function Chat() {
         if (turn.research) form.append("research", "true");
         if (turn.research && turn.researchMode) form.append("researchMode", turn.researchMode);
         form.append("responseLanguage", turn.responseLanguage);
+        form.append("userTimeZone", userTimeZone);
         if (turn.coords) form.append("locationContext", JSON.stringify(turn.coords));
         if (turn.motion) form.append("motion", JSON.stringify(turn.motion));
         if (turn.vision) form.append("vision", JSON.stringify(turn.vision));
@@ -786,6 +808,7 @@ export default function Chat() {
           ...(turn.research ? { research: true } : {}),
           ...(turn.research && turn.researchMode ? { researchMode: turn.researchMode } : {}),
           responseLanguage: turn.responseLanguage,
+          userTimeZone,
           ...(turn.coords ? { locationContext: turn.coords } : {}),
           ...(turn.motion ? { motion: turn.motion } : {}),
           ...(turn.vision ? { vision: turn.vision } : {})
@@ -910,7 +933,9 @@ export default function Chat() {
       maxInputBytes={MAX_CONTENT_BYTES}
       onNewPlan={() => setPlanOpen(true)} onAudit={() => setAuditOpen(true)} onGenerateImage={() => navigate("/images")} onReadPage={() => navigate("/research")}
       onCaptureCamera={() => void captureCameraFrame()}
-      placeholder={fresh ? "Ask me anything…" : undefined}
+      placeholder={fresh
+        ? lifeMode ? "Tell me about yourself, your day, or what’s on your mind…" : "Ask me anything…"
+        : undefined}
     />
   );
 
@@ -921,7 +946,9 @@ export default function Chat() {
       <div className="thread-head">
         <div className="thread-id">
           <h1 className="thread-title">
-            {id && active
+            {lifeMode
+              ? "My Life Guide"
+              : id && active
               ? <button className="title-btn" onClick={() => chats.askRename(active)} title="Rename this chat">{active.title}</button>
               : "New chat"}
           </h1>
@@ -936,6 +963,14 @@ export default function Chat() {
           )}
         </div>
       </div>
+      {lifeMode && (
+        <Notice>
+          <strong>Your private Life Guide.</strong> Talk naturally about your life, faith, skills, experiences, values, and plans.
+          Messages you write here are automatically saved to My Life and used to personalize future guidance.
+          Avoid passwords, payment details, and secret keys. Relevant saved details are sent to the configured AI provider when you chat.
+          <Link className="link" to="/life/memories">Manage saved memories</Link>
+        </Notice>
+      )}
       {headMenu && active && (
         <Menu anchor={headMenu} onClose={() => setHeadMenu(null)} align="end">
           <MenuItem icon={<Pencil size={16} />} onClick={() => { chats.askRename(active); setHeadMenu(null); }}>Rename</MenuItem>
@@ -952,14 +987,13 @@ export default function Chat() {
         <div className="message-col">
           {showGreeting && (
             <Standby name={firstName(user?.displayName ?? "there")} status={status}
-              suggestions={fresh && prefs.showSuggestions ? SUGGESTIONS : []}
+              suggestions={fresh && prefs.showSuggestions ? lifeMode ? LIFE_SUGGESTIONS : SUGGESTIONS : []}
               onPick={(s) => { setText(s); inputRef.current?.focus(); }} />
           )}
           {messages.map((m) => (
             <MessageView key={m.key} message={m}
               onEdit={sending || m.key.startsWith("u-") ? undefined : (content) => void editMessage(m.key, content)}
               onDelete={sending || m.key.startsWith("u-") ? undefined : () => void deleteMessage(m.key)}
-              onRemember={rememberMessage}
               onRetry={m.key === lastKey && !sending && lastTurn.current ? () => void runTurn(lastTurn.current!, m.key) : undefined}
               onDismiss={m.key === lastKey && !sending ? () => dismissMessage(m.key) : undefined}
               onSpeak={() => speakReply(m.content, m.key)}
@@ -985,43 +1019,6 @@ export default function Chat() {
         {composer}
       </div>
 
-      {memoryDraft && (
-        <Modal title="Save to My Life" wide onClose={() => { if (!savingMemory) setMemoryDraft(null); }} footer={
-          <>
-            <button className="btn ghost" type="button" disabled={savingMemory} onClick={() => setMemoryDraft(null)}>Cancel</button>
-            <button className="btn primary" type="submit" form="chat-life-memory-form" disabled={savingMemory || !memoryDraft.title.trim() || !memoryDraft.content.trim()}>
-              {savingMemory ? <Spinner label="Saving" /> : "Save memory"}
-            </button>
-          </>
-        }>
-          <form id="chat-life-memory-form" className="stack" onSubmit={saveMemory}>
-            <p className="small muted">Only this selected message will be saved. You can edit or delete it later in My Life.</p>
-            <label className="field">Category
-              <select className="select" value={memoryDraft.category}
-                onChange={(event) => setMemoryDraft((current) => current && ({ ...current, category: event.target.value as LifeMemoryCategory }))}>
-                <option value="profile">About me</option>
-                <option value="value">Values</option>
-                <option value="preference">Preferences</option>
-                <option value="experience">Experience</option>
-                <option value="milestone">Milestone</option>
-                <option value="dream">Dream</option>
-                <option value="goal">Goal</option>
-                <option value="plan">Plan</option>
-                <option value="reflection">Reflection</option>
-              </select>
-            </label>
-            <label className="field">Title
-              <input className="input" value={memoryDraft.title} maxLength={120} required
-                onChange={(event) => setMemoryDraft((current) => current && ({ ...current, title: event.target.value }))} />
-            </label>
-            <label className="field">Memory
-              <textarea className="textarea" rows={6} value={memoryDraft.content} maxLength={3000} required
-                onChange={(event) => setMemoryDraft((current) => current && ({ ...current, content: event.target.value }))} />
-              <small className="muted">{memoryDraft.content.length}/3000 characters. Avoid saving passwords or secrets.</small>
-            </label>
-          </form>
-        </Modal>
-      )}
       {pendingTurn && <FileConsent files={pendingTurn.files} onCancel={() => setPendingTurn(null)}
         onConfirm={(remember) => { if (remember) { try { sessionStorage.setItem(CONSENT_KEY, "1"); } catch { /* storage blocked */ } } startTurn(pendingTurn); }} />}
       {cameraOpen && <CameraInspect onClose={() => setCameraOpen(false)} onCaptured={onCameraCaptured} />}

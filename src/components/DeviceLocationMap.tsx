@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import L, { type Circle, type CircleMarker, type Map as LeafletMap, type TileLayer } from "leaflet";
+import L, { type Circle, type CircleMarker, type Map as LeafletMap, type Marker, type TileLayer } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Coordinates, Place } from "../lib/types";
 import { formatDistance } from "../lib/format";
+import { encodePlusCode } from "../lib/plusCode";
 
 type Basemap = "satellite" | "streets";
 
@@ -41,23 +42,41 @@ export default function DeviceLocationMap({
   places,
   sources,
   refreshing,
-  onRefresh
+  onRefresh,
+  onLocationConfirm
 }: {
   location: Coordinates;
   places: Place[];
   sources: { id: string; attribution: string; attributionUrl: string }[];
   refreshing: boolean;
   onRefresh: () => void;
+  onLocationConfirm?: (lat: number, lng: number, plusCode: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const tileLayerRef = useRef<TileLayer | null>(null);
   const accuracyCircleRef = useRef<Circle | null>(null);
-  const deviceMarkerRef = useRef<CircleMarker | null>(null);
+  const deviceMarkerRef = useRef<Marker | null>(null);
+  const onLocationConfirmRef = useRef(onLocationConfirm);
+  onLocationConfirmRef.current = onLocationConfirm;
   const placeMarkersRef = useRef<CircleMarker[]>([]);
   const [basemap, setBasemap] = useState<Basemap>("satellite");
   const [tileError, setTileError] = useState(false);
   const [following, setFollowing] = useState(true);
+  const [dragging, setDragging] = useState(false);
+  const draggingRef = useRef(false);
+  const [confirmedLocation, setConfirmedLocation] = useState<{ lat: number; lng: number; plusCode: string } | null>(null);
+
+  useEffect(() => {
+    if (location.userConfirmed) {
+      const plusCode = location.plusCode ?? encodePlusCode(location.latitude, location.longitude);
+      if (plusCode) {
+        setConfirmedLocation({ lat: location.latitude, lng: location.longitude, plusCode });
+      }
+    } else {
+      setConfirmedLocation(null);
+    }
+  }, [location.userConfirmed, location.latitude, location.longitude, location.plusCode]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -77,13 +96,38 @@ export default function DeviceLocationMap({
       fillColor: "#3b82f6",
       fillOpacity: 0.18
     }).addTo(map);
-    deviceMarkerRef.current = L.circleMarker([location.latitude, location.longitude], {
-      radius: 8,
-      color: "#ffffff",
-      weight: 3,
-      fillColor: "#4285f4",
-      fillOpacity: 1
-    }).bindTooltip("Device location estimate").addTo(map);
+    deviceMarkerRef.current = L.marker([location.latitude, location.longitude], {
+      icon: L.divIcon({
+        className: "device-pin-icon",
+        html: '<span class="device-pin-dot"></span>',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+      }),
+      draggable: true,
+      keyboard: true,
+      title: "Drag to confirm your location"
+    })
+      .bindTooltip("Drag to confirm your location", { permanent: true, direction: "top", offset: [0, -12] })
+      .on("dragstart", () => {
+        setFollowing(false);
+        setDragging(true);
+        draggingRef.current = true;
+      })
+      .on("drag", (e) => {
+        accuracyCircleRef.current?.setLatLng(e.target.getLatLng());
+      })
+      .on("dragend", (e) => {
+        setDragging(false);
+        draggingRef.current = false;
+        const latlng = e.target.getLatLng();
+        accuracyCircleRef.current?.setLatLng(latlng);
+        const plusCode = encodePlusCode(latlng.lat, latlng.lng);
+        if (plusCode) {
+          setConfirmedLocation({ lat: latlng.lat, lng: latlng.lng, plusCode });
+          onLocationConfirmRef.current?.(latlng.lat, latlng.lng, plusCode);
+        }
+      })
+      .addTo(map);
     map.on("dragstart", () => setFollowing(false));
     mapRef.current = map;
     requestAnimationFrame(() => map.invalidateSize());
@@ -122,6 +166,7 @@ export default function DeviceLocationMap({
   }, [basemap]);
 
   useEffect(() => {
+    if (draggingRef.current) return;
     const map = mapRef.current;
     const center = L.latLng(location.latitude, location.longitude);
     accuracyCircleRef.current?.setLatLng(center).setRadius(Math.max(1, location.accuracy));
@@ -197,6 +242,20 @@ export default function DeviceLocationMap({
         <span><i className="map-legend-accuracy" />Reported accuracy area · ±{formatDistance(Math.round(location.accuracy))}</span>
         {mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
       </div>
+      {dragging && (
+        <div className="drag-instruction" role="status">
+          <strong>Drag the blue dot to confirm your exact location</strong>
+          <br />
+          <em>The accuracy circle shows your device's current position estimate</em>
+        </div>
+      )}
+      {confirmedLocation && (
+        <div className="confirmed-location" role="status">
+          <strong>Confirmed location:</strong> {confirmedLocation.lat.toFixed(6)}, {confirmedLocation.lng.toFixed(6)}
+          <br />
+          <strong>Plus Code:</strong> {confirmedLocation.plusCode}
+        </div>
+      )}
       <p className="small muted">
         The map is loaded only when opened. Map providers receive tile requests for the viewed area.
         Orange pins show non-Google provider results; place coverage is not exhaustive.

@@ -86,7 +86,8 @@ interface LocationValue {
   wakeLockActive: boolean;
   wakeLockError: string | null;
   motionError: string | null;
-  request: () => Promise<LocationFix | null>;
+  request: (options?: { forceFresh?: boolean }) => Promise<LocationFix | null>;
+  discardConfirmedLocation: () => void;
   startTracking: () => void;
   pauseTracking: () => void;
   stopTracking: () => void;
@@ -97,6 +98,7 @@ interface LocationValue {
   toggleScreenWakeLock: () => Promise<void>;
   clearHistory: () => void;
   clear: () => void;
+  confirmLocation: (latitude: number, longitude: number, plusCode?: string) => void;
 }
 
 const Ctx = createContext<LocationValue | null>(null);
@@ -723,6 +725,10 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     saveHistory: boolean,
     source: LocationHistoryEntry["source"] = "browser_geolocation"
   ): LocationFix | null => {
+    const current = latestRef.current;
+    if (current?.userConfirmed && isLocationFresh(current.timestamp)) {
+      return current;
+    }
     const point = position.coords;
     if (
       !Number.isFinite(point.latitude) || point.latitude < -90 || point.latitude > 90 ||
@@ -813,7 +819,12 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     void startMotionMonitoring();
   }, [startMotionMonitoring]);
 
-  const request = useCallback(() => new Promise<LocationFix | null>((resolve) => {
+  const request = useCallback((options?: { forceFresh?: boolean }) => new Promise<LocationFix | null>((resolve) => {
+    const current = latestRef.current;
+    if (!options?.forceFresh && current?.userConfirmed && isLocationFresh(current.timestamp)) {
+      resolve(current);
+      return;
+    }
     if (isNativeApp()) {
       setLoading(true);
       setError(null);
@@ -931,7 +942,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
         trackingStateRef.current === "starting" || trackingStateRef.current === "active"
       )) return;
       if (trackingStateRef.current === "off") {
-        latestRef.current = null;
+        if (!latestRef.current?.userConfirmed) latestRef.current = null;
         distanceRef.current = 0;
         setDistanceTravelledMeters(0);
       }
@@ -1084,7 +1095,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     }
     trackingRequestedRef.current = true;
     if (trackingStateRef.current === "off") {
-      latestRef.current = null;
+      if (!latestRef.current?.userConfirmed) latestRef.current = null;
       distanceRef.current = 0;
       setDistanceTravelledMeters(0);
     }
@@ -1141,6 +1152,53 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     clearHistory();
     if (!automaticResearchWasEnabled) clearSurroundings();
   }, [clearHistory, clearSurroundings, stopTracking]);
+
+  const confirmLocation = useCallback((latitude: number, longitude: number, plusCode?: string) => {
+    if (
+      !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+      !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+    ) {
+      setError("Invalid confirmed location coordinates.");
+      return;
+    }
+
+    requestGeneration.current++;
+    oneShotWatchCleanup.current?.();
+    setLoading(false);
+
+    const now = new Date().toISOString();
+    const confirmedFix: LocationFix = {
+      latitude,
+      longitude,
+      accuracy: 10, // User-confirmed location is treated as high accuracy
+      timestamp: now,
+      movementState: "stationary",
+      movementSource: "unknown",
+      userConfirmed: true,
+      ...(plusCode ? { plusCode } : {})
+    };
+
+    setCoords(confirmedFix);
+    setError(null);
+    setPermission("granted");
+    setMovement("stationary");
+
+    latestRef.current = {
+      ...confirmedFix,
+      source: isNativeApp() ? "native_geolocation" : "browser_geolocation",
+      movement: "stationary",
+      confidence: "high"
+    };
+
+    clearSurroundings();
+  }, [clearSurroundings]);
+
+  const discardConfirmedLocation = useCallback(() => {
+    if (!latestRef.current?.userConfirmed) return;
+    latestRef.current = null;
+    setCoords(null);
+    setMovement("uncertain");
+  }, []);
   const currentAlwaysShareLocation = alwaysSharePreferenceLoadedFor === alwaysSharePreferenceKey && alwaysShareLocation;
   const currentAutoResearchSurroundings = autoResearchPreferenceLoadedFor === autoResearchPreferenceKey && autoResearchSurroundings;
   const currentShareMotionTelemetry = motionTelemetryPreferenceLoadedFor === motionTelemetryPreferenceKey && shareMotionTelemetry;
@@ -1393,7 +1451,9 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     stopMotionMonitoring,
     toggleScreenWakeLock,
     clearHistory,
-    clear
+    clear,
+    confirmLocation,
+    discardConfirmedLocation
   }), [
     coords, isCurrent, loading, error, permission, trackingState, trackingMode, trackingNotice,
     currentAlwaysShareLocation, currentAutoResearchSurroundings, surroundings, surroundingsState, surroundingsError,
@@ -1401,7 +1461,8 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     distanceTravelledMeters, motionState, motionSupported, deviceFormFactor, motionSignal, motionError, request, startTracking,
     pauseTracking, stopTracking, enableAlwaysShareLocation, disableAlwaysShareLocation,
     startMotionMonitoring, stopMotionMonitoring, sensorReading, activityEstimate,
-    wakeLockEnabled, wakeLockActive, wakeLockError, toggleScreenWakeLock, clearHistory, clear
+    wakeLockEnabled, wakeLockActive, wakeLockError, toggleScreenWakeLock, clearHistory, clear, confirmLocation,
+    discardConfirmedLocation
   ]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

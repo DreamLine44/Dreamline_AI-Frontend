@@ -223,7 +223,7 @@ export default function NearbyPage() {
     setMapError(null);
     setMapLoading(true);
     try {
-      const location = await device.request();
+      const location = await device.request({ forceFresh: true });
       if (!location && requestId === mapRequestGeneration.current) {
         setMapError(device.error ?? "Could not get a fresh device location. Check permission and try again.");
       }
@@ -299,9 +299,14 @@ export default function NearbyPage() {
                   {device.coords.altitude !== undefined && <div><dt>Altitude</dt><dd>{Math.round(device.coords.altitude)} m</dd></div>}
                 </dl>
                 <div className="nearby-action-row">
-                  <button className="btn primary" onClick={() => void device.request()} disabled={device.loading || device.permission === "denied"}>
+                  <button className="btn primary" onClick={() => void device.request({ forceFresh: true })} disabled={device.loading || device.permission === "denied"}>
                     <RefreshCw size={16} /> {device.loading ? <Spinner label="Updating location" /> : "Update location"}
                   </button>
+                  {device.coords.userConfirmed && (
+                    <button className="btn" onClick={() => device.discardConfirmedLocation()} disabled={device.loading}>
+                      <MapPin size={16} /> Use GPS instead
+                    </button>
+                  )}
                   <button className="btn danger-outline" onClick={forgetLocation}>
                     <Trash2 size={16} /> Forget location & history
                   </button>
@@ -500,7 +505,7 @@ export default function NearbyPage() {
               <summary>What gets shared and lookup limits</summary>
               <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 500 m, sends full coordinates to configured location providers as needed, and may still return only an approximate place. Nearby search remains limited to fixes accurate to 100 m or better. The public OpenStreetMap fallback is paced to one request per second and may be unavailable or rate-limited.</p>
             </details>
-            {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span><br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
+            {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span>{place.plusCode && <><br /><span className="small">Plus Code: <strong>{place.plusCode}</strong></span></>}<br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
             {place && preciseLookup && place.precision !== "address" && (
               <Notice tone="warn">
                 {place.providerMatches && place.providerMatches.length > 1
@@ -672,6 +677,7 @@ export default function NearbyPage() {
                 sources={nearby?.providers ?? []}
                 refreshing={mapLoading}
                 onRefresh={() => void refreshMapLocation()}
+                onLocationConfirm={(lat, lng, plusCode) => device.confirmLocation(lat, lng, plusCode)}
               />
             </Suspense>
           )}

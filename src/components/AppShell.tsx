@@ -136,6 +136,9 @@ export default function AppShell() {
   const groups = useMemo(() => groupByDate(activeMatches.filter((conversation) => showArchived || !conversation.pinned), (c) => c.lastMessageAt ?? c.updatedAt), [activeMatches, showArchived]);
 
   const collapsed = prefs.sidebarCollapsed;
+  let lifeConversationId: string | null = null;
+  try { lifeConversationId = localStorage.getItem(`dreamline.life.conversation.${user?.id ?? "unknown"}`); }
+  catch { /* Life Guide remains available without browser storage */ }
 
   return (
     <div className={`shell ${collapsed ? "collapsed" : ""}`}>
@@ -193,14 +196,14 @@ export default function AppShell() {
             <div className="sb-group">
               <h4>Pinned</h4>
               {pinned.map((conversation) => <ConversationRow key={conversation.id} conversation={conversation} searchResults={searchResults}
-                onMenu={(element) => setRowMenu({ el: element, chat: conversation })} />)}
+                lifeConversationId={lifeConversationId} onMenu={(element) => setRowMenu({ el: element, chat: conversation })} />)}
             </div>
           )}
           {groups.map((g) => (
             <div key={g.label} className="sb-group">
               <h4>{g.label}</h4>
               {g.items.map((conversation) => <ConversationRow key={conversation.id} conversation={conversation} searchResults={searchResults}
-                onMenu={(element) => setRowMenu({ el: element, chat: conversation })} />)}
+                lifeConversationId={lifeConversationId} onMenu={(element) => setRowMenu({ el: element, chat: conversation })} />)}
             </div>
           ))}
           {chats.hasMore && !showArchived && !q && <button className="btn ghost sm block" onClick={() => void chats.loadMore()}>Show older chats</button>}
@@ -260,15 +263,19 @@ export default function AppShell() {
   );
 }
 
-function ConversationRow({ conversation, searchResults, onMenu }: {
+function ConversationRow({ conversation, searchResults, lifeConversationId, onMenu }: {
   conversation: Conversation;
   searchResults: SearchResult[];
+  lifeConversationId: string | null;
   onMenu: (element: HTMLElement) => void;
 }) {
   const match = searchResults.find((result) => result.conversation.id === conversation.id);
+  const to = conversation.kind === "life" || conversation.id === lifeConversationId
+    ? `/life/chat/${conversation.id}`
+    : `/chat/${conversation.id}`;
   return (
     <div className="chat-row">
-      <NavLink to={`/chat/${conversation.id}`} className={({ isActive }) => `chat-link ${isActive ? "active" : ""}`} title={conversation.title}>
+      <NavLink to={to} className={({ isActive }) => `chat-link ${isActive ? "active" : ""}`} title={conversation.title}>
         <span>{conversation.pinned && <Pin size={12} aria-label="Pinned" />} {conversation.title}</span>
       </NavLink>
       <button className="icon-btn sm chat-more" aria-label={`Options for ${conversation.title}`} onClick={(event) => onMenu(event.currentTarget)}>

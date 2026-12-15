@@ -40,7 +40,8 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
-  const open = useMatch("/chat/:id");
+  const lifeOpen = useMatch("/life/chat/:id");
+  const open = useMatch("/chat/:id") ?? lifeOpen;
   const archiveUndoKey = `dreamline.archiveUndo.${user?.id ?? "unknown"}`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
@@ -61,6 +62,17 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
   }, [archiveUndoKey]);
   const [renaming, setRenaming] = useState<Conversation | null>(null);
   const [deleting, setDeleting] = useState<Conversation | null>(null);
+
+  const leaveOpenConversation = useCallback(() => {
+    if (!open?.params.id) return;
+    if (lifeOpen?.params.id === open.params.id) {
+      try { localStorage.removeItem(`dreamline.life.conversation.${user?.id ?? "unknown"}`); }
+      catch { toast.error("Could not clear the saved Life Guide conversation from this browser."); }
+      navigate("/life");
+    } else {
+      navigate("/chat");
+    }
+  }, [lifeOpen?.params.id, navigate, open?.params.id, toast, user?.id]);
 
   const load = useCallback(async (before?: string) => {
     try {
@@ -104,9 +116,9 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
     if (!updated.archived) {
       setBulkArchivedIds((previous) => previous.filter((id) => id !== updated.id));
     }
-    if (updated.archived && open?.params.id === updated.id) navigate("/chat");
+    if (updated.archived && open?.params.id === updated.id) leaveOpenConversation();
     return updated;
-  }, [navigate, open?.params.id, setBulkArchivedIds]);
+  }, [leaveOpenConversation, open?.params.id, setBulkArchivedIds]);
 
   const clearArchiveUndo = useCallback(() => setBulkArchivedIds([]), [setBulkArchivedIds]);
 
@@ -134,11 +146,11 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
     }
     if (successful.length) setBulkArchivedIds(successful);
     setConversations((previous) => previous.filter((conversation) => !successful.includes(conversation.id)));
-    if (open?.params.id && successful.includes(open.params.id)) navigate("/chat");
+    if (open?.params.id && successful.includes(open.params.id)) leaveOpenConversation();
     await load();
     window.dispatchEvent(new Event("dreamline:conversations-changed"));
     return { archived: successful.length, failed };
-  }, [load, navigate, open?.params.id, setBulkArchivedIds]);
+  }, [leaveOpenConversation, load, open?.params.id, setBulkArchivedIds]);
 
   const undoArchiveAll = useCallback(async () => {
     const ids = bulkArchivedIds;
@@ -179,7 +191,7 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
       await api(`/conversations/${target.id}`, { method: "DELETE" });
       setConversations((prev) => prev.filter((c) => c.id !== target.id));
       setBulkArchivedIds((previous) => previous.filter((id) => id !== target.id));
-      if (open?.params.id === target.id) navigate("/chat");
+      if (open?.params.id === target.id) leaveOpenConversation();
       window.dispatchEvent(new Event("dreamline:conversations-changed"));
       toast.success("Conversation deleted.");
     } catch (e) { toast.error(e instanceof ApiError ? e.message : "Could not delete."); }
@@ -207,10 +219,13 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
       failed += failedBatchIds.length;
     }
     setBulkArchivedIds((previous) => previous.filter((id) => failedIds.includes(id)));
+    if (open?.params.id && ids.includes(open.params.id) && !failedIds.includes(open.params.id)) {
+      leaveOpenConversation();
+    }
     await load();
     window.dispatchEvent(new Event("dreamline:conversations-changed"));
     return { deleted: ids.length - failed, failed };
-  }, [load, setBulkArchivedIds]);
+  }, [leaveOpenConversation, load, open?.params.id, setBulkArchivedIds]);
 
   const value = useMemo<ChatsValue>(() => ({
     conversations, loading, hasMore: nextBefore !== null, bulkArchivedCount: bulkArchivedIds.length,

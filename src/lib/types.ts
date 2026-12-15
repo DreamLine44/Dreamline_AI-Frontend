@@ -3,6 +3,7 @@ export interface AuthResult { user: User; accessToken: string }
 
 export interface Conversation {
   id: string; title: string; messageCount: number;
+  kind?: "general" | "life";
   createdAt: string; updatedAt: string; lastMessageAt?: string | null;
   archived?: boolean; pinned?: boolean;
 }
@@ -20,7 +21,7 @@ export interface TurnDone {
 
 export type ActivityStatus = "planned" | "in_progress" | "paused" | "completed";
 export interface Activity { id: string; title: string; notes: string; status: ActivityStatus; createdAt: string; updatedAt: string }
-export type LifeMemoryCategory = "profile" | "value" | "preference" | "experience" | "milestone" | "dream" | "goal" | "plan" | "reflection";
+export type LifeMemoryCategory = "profile" | "value" | "preference" | "experience" | "health" | "hygiene" | "activity" | "purchase" | "ledger" | "milestone" | "dream" | "goal" | "plan" | "reflection";
 export interface LifeMemory {
   id: string;
   title: string;
@@ -88,6 +89,8 @@ export interface Coordinates {
   altitude?: number;
   heading?: number;
   speed?: number;
+  userConfirmed?: boolean;
+  plusCode?: string;
 }
 export interface Weather {
   location: string; countryCode: string | null; observedAt: string; condition: string;
@@ -113,6 +116,8 @@ export interface Nearby {
 export interface Geocode {
   label: string;
   precision: "area" | "address";
+  plusCode?: string;
+  countryCode?: string;
   providerMatches?: { provider: string; label: string; attribution: string; attributionUrl: string }[];
   locality?: string;
   administrativeArea?: string;
