@@ -495,7 +495,7 @@ export default function NearbyPage() {
             <div className="row wrap">
               <button className="btn" disabled={!!busy} onClick={() => void run<Weather>("weather", "/location/weather", pos, setWeather)}>{busy === "weather" ? <Spinner label="Loading weather" /> : "Current weather"}</button>
               <button className="btn" disabled={!!busy} onClick={() => void run<Forecast>("forecast", "/location/forecast", pos, setForecast)}>{busy === "forecast" ? <Spinner label="Loading forecast" /> : "24-hour forecast"}</button>
-              <button className="btn" disabled={!!busy} title={`A fresh device fix is requested; this lookup requires accuracy within ${formatDistance(geocodeAccuracyLimit)}.`} onClick={() => void run<Geocode>("place", "/location/reverse-geocode", { ...pos, precise: preciseLookup }, setPlace, geocodeAccuracyLimit)}>{busy === "place" ? <Spinner label="Finding address" /> : preciseLookup ? "Find address" : "Name this area"}</button>
+              <button className="btn primary" disabled={!!busy} title={`A fresh device fix is requested; this lookup requires accuracy within ${formatDistance(geocodeAccuracyLimit)}.`} onClick={() => void run<Geocode>("place", "/location/reverse-geocode", { ...pos, precise: preciseLookup }, setPlace, geocodeAccuracyLimit)}>{busy === "place" ? <Spinner label="Finding address" /> : preciseLookup ? "Find address" : "Name this area"}</button>
             </div>
             <label className="check">
               <input type="checkbox" checked={preciseLookup} onChange={(event) => setPreciseLookup(event.target.checked)} />

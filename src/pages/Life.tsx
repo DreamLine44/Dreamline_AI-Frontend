@@ -9,6 +9,7 @@ import { ConfirmDialog, EmptyState, Modal, Notice, PageHead, Spinner } from "../
 
 const CATEGORIES: { id: LifeMemoryCategory; label: string }[] = [
   { id: "profile", label: "About me" },
+  { id: "social", label: "Social profile" },
   { id: "value", label: "Values" },
   { id: "preference", label: "Preferences" },
   { id: "experience", label: "Experience" },
@@ -93,7 +94,7 @@ export default function Life() {
         }
       />
       <Notice>
-        Personal details you write in My Life Guide—including health, hygiene, daily activities, places visited, purchases, and personal ledger notes—are automatically saved here with the time they were recorded and may be used for future Life Guide replies.
+        Personal details you write in My Life Guide—including identity, confirmed social profiles, health, hygiene, daily activities, places visited, purchases, and personal ledger notes—are automatically saved here with the time they were recorded and may be used for future Life Guide replies.
         They are not taken from your ordinary chats. Relevant saved details are sent to the configured AI provider when you use the guide;
         DreamLine does not fine-tune models on them, and the provider’s own data-handling terms still apply.
         Review, edit, or delete memories at any time. Passwords, card details, and apparent bank or account identifiers are not copied into this memory list.

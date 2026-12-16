@@ -21,7 +21,7 @@ export interface TurnDone {
 
 export type ActivityStatus = "planned" | "in_progress" | "paused" | "completed";
 export interface Activity { id: string; title: string; notes: string; status: ActivityStatus; createdAt: string; updatedAt: string }
-export type LifeMemoryCategory = "profile" | "value" | "preference" | "experience" | "health" | "hygiene" | "activity" | "purchase" | "ledger" | "milestone" | "dream" | "goal" | "plan" | "reflection";
+export type LifeMemoryCategory = "profile" | "social" | "value" | "preference" | "experience" | "health" | "hygiene" | "activity" | "purchase" | "ledger" | "milestone" | "dream" | "goal" | "plan" | "reflection";
 export interface LifeMemory {
   id: string;
   title: string;

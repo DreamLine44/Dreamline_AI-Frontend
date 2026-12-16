@@ -56,7 +56,7 @@ export interface ComposerProps {
   onVoiceState?: (state: VoiceAssistantStatus) => void;
   onVoiceCallState?: (active: boolean) => void;
   onToggleVoiceResponses?: () => void;
-  sending: boolean; onSend: () => void; onStop: () => void;
+  sending: boolean; preparingSend: boolean; queuedCount: number; onSend: () => void; onStop: () => void;
   maxInputBytes: number;
   inputRef: RefObject<HTMLTextAreaElement>;
   onNewPlan: () => void; onAudit: () => void; onGenerateImage: () => void; onReadPage: () => void;
@@ -577,22 +577,28 @@ export default function Composer(p: ComposerProps) {
             </button>
           )}
           <span className="grow" />
-          {p.sending
-            ? <button className="send stop" onClick={p.onStop} aria-label="Stop generating"><Square size={15} fill="currentColor" /></button>
-            : <button className="send" onClick={p.onSend} disabled={!canSend || listening || stopping} aria-label={listening || stopping ? "Stop dictation before sending" : "Send message"}><ArrowUp size={18} /></button>}
+          {p.sending && <button className="icon-btn sm" onClick={p.onStop} aria-label="Stop current response" title="Stop current response"><Square size={15} fill="currentColor" /></button>}
+          <button className="send" onClick={p.onSend} disabled={!canSend || listening || stopping || p.preparingSend}
+            aria-label={listening || stopping ? "Stop dictation before sending" : p.sending ? "Queue message" : "Send message"}>
+            <ArrowUp size={18} />
+          </button>
         </div>
       </div>
       {voiceNotice && <p className={`voice-notice ${voiceNotice.error ? "error" : ""}`} role={voiceNotice.error ? "alert" : "status"}>{voiceNotice.text}</p>}
-      <p className="composer-note">
-        {prefs.enterToSend ? "Enter to send, Shift+Enter for a new line." : "Ctrl+Enter to send, Enter for a new line."} AI can make mistakes; check important facts.
+      <p className="composer-note" aria-live="polite">
+        {p.preparingSend
+          ? "Getting your fresh location before sending…"
+          : p.sending
+          ? `${p.queuedCount ? `${p.queuedCount} message${p.queuedCount === 1 ? "" : "s"} queued. ` : ""}Your next message will be sent after the current reply.`
+          : `${prefs.enterToSend ? "Enter to send, Shift+Enter for a new line." : "Ctrl+Enter to send, Enter for a new line."} AI can make mistakes; check important facts.`}
       </p>
 
       {menu && (
         <Menu anchor={menu} onClose={() => setMenu(null)} side="top">
           <MenuLabel>Add to this message</MenuLabel>
-          <MenuItem icon={<ImagePlus size={17} />} hint="PNG, JPEG, WEBP or GIF" onClick={() => pick(imageRef)} disabled={p.sending}>Photos and images</MenuItem>
-          <MenuItem icon={<Camera size={17} />} hint="Capture and read visible text" onClick={() => { setMenu(null); p.onCaptureCamera(); }} disabled={p.sending}>Camera view</MenuItem>
-          <MenuItem icon={<Paperclip size={17} />} hint="Text and source files" onClick={() => pick(fileRef)} disabled={p.sending}>Files</MenuItem>
+          <MenuItem icon={<ImagePlus size={17} />} hint="PNG, JPEG, WEBP or GIF" onClick={() => pick(imageRef)}>Photos and images</MenuItem>
+          <MenuItem icon={<Camera size={17} />} hint="Capture and read visible text" onClick={() => { setMenu(null); p.onCaptureCamera(); }}>Camera view</MenuItem>
+          <MenuItem icon={<Paperclip size={17} />} hint="Text and source files" onClick={() => pick(fileRef)}>Files</MenuItem>
           <MenuSep />
           <MenuLabel>Projects and tools</MenuLabel>
           <MenuItem icon={<FolderPlus size={17} />} hint="Give the assistant context" onClick={() => { setMenu(null); p.onNewPlan(); }}>Add a plan or project</MenuItem>
