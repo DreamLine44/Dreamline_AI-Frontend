@@ -222,7 +222,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const composerTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [speakingMessageKey, setSpeakingMessageKey] = useState<string | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<VoiceAssistantStatus>("idle");
-  const [liveVoiceEnabled, setLiveVoiceEnabled] = useState(false);
   const [confirmVoiceTracking, setConfirmVoiceTracking] = useState(false);
   const [startedHere, setStartedHere] = useState(false); // this view created the conversation, so keep the greeting on top
 
@@ -342,13 +341,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   }, []);
 
   useEffect(() => { api<ResearchStatus>("/research/status").then(setResearchStatus).catch(() => setResearchStatus(null)); }, []);
-  useEffect(() => {
-    let active = true;
-    void api<{ enabled: boolean }>("/voice/status")
-      .then((result) => { if (active) setLiveVoiceEnabled(result.enabled === true); })
-      .catch(() => { if (active) setLiveVoiceEnabled(false); });
-    return () => { active = false; };
-  }, []);
   useEffect(() => {
     try { setAlwaysResearch(localStorage.getItem(alwaysResearchPreferenceKey) === "true"); }
     catch { setAlwaysResearch(false); }
@@ -671,6 +663,11 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     const asksResearch = Boolean(intent.researchMode);
     const researchEnabled = researchStatus?.enabled === true;
     const shouldResearch = research || persistentResearchEnabled || (asksResearch && researchEnabled);
+    const requestedResearchMode = research && researchMode !== "auto"
+      ? researchMode
+      : persistentResearchEnabled
+        ? intent.researchMode ?? "auto" as const
+        : intent.researchMode;
     if (autoSend && asksResearch && !researchEnabled) {
       setText(content);
       toast.error("Web research is not configured; the transcript is available to send without live research.");
@@ -704,9 +701,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       content,
       files: [],
       research: shouldResearch,
-      ...(shouldResearch && (persistentResearchEnabled || (research && researchMode === "search"))
-        ? { researchMode: "search" as const }
-        : shouldResearch && intent.researchMode ? { researchMode: intent.researchMode } : {}),
+      ...(shouldResearch && requestedResearchMode ? { researchMode: requestedResearchMode } : {}),
       coords: coords ? locationContextFor(coords) : null,
       responseLanguage: prefs.voiceLanguage,
       voice: true,
@@ -784,9 +779,11 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         files: draftFiles,
         conversationId: conversationIdRef.current ?? null,
         research: research || persistentResearchEnabled,
-        ...(persistentResearchEnabled
-          ? { researchMode: "search" as const }
-          : research && researchMode !== "auto" ? { researchMode } : {}),
+        ...(research && researchMode !== "auto"
+          ? { researchMode }
+          : persistentResearchEnabled
+            ? { researchMode: voiceIntent(content).researchMode ?? "auto" as const }
+            : {}),
         coords: sharedCoordinates ? locationContextFor(sharedCoordinates) : null,
         motion: motionTelemetryFor(device, sharedCoordinates),
         ...(cameraVision && draftFiles.includes(cameraVision.file)
@@ -1209,7 +1206,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       location={shareLocation} locating={device.loading} toggleLocation={() => void toggleLocation()}
       alwaysLocation={device.alwaysShareLocation} toggleAlwaysLocation={() => void toggleAlwaysLocation()}
       speechLanguage={prefs.voiceLanguage} recognitionMode={prefs.recognitionMode} autoSendVoice={prefs.autoSendVoice}
-      liveVoiceEnabled={liveVoiceEnabled} bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null}
+      bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null}
       onVoiceStart={stopSpeaking} onVoiceComplete={completeVoiceInput} onVoiceState={setVoiceStatus}
       onLiveVoiceDelegation={handleLiveVoiceDelegation}
       onToggleVoiceResponses={() => {
@@ -1295,9 +1292,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           <strong>{VOICE_STATUS_LABEL[voiceStatus]}</strong>
           {voiceStatus === "idle" && (
             <span className="muted">
-              {liveVoiceEnabled
-                ? "Use the voice-wave button for a real-time audio conversation; the mic button is for dictation."
-                : "Real-time voice is unavailable until OPENAI_LIVE_API_KEY is configured on the backend; the mic button remains available for dictation."}
+              Use the voice-wave button for a turn-by-turn spoken conversation; the mic button adds dictation to your draft.
             </span>
           )}
         </div>

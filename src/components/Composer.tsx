@@ -4,7 +4,7 @@ import { formatBytes } from "../lib/format";
 import { usePrefs } from "../context/PreferencesContext";
 import { createSpeechRecognition, type SpeechRecognitionLike, type VoiceAssistantStatus } from "../lib/speech";
 import { monitorLocalSpeech } from "../lib/voiceActivity";
-import LiveVoiceCall, { type LiveVoiceCallHandle } from "./LiveVoiceCall";
+import VoiceConversation, { type VoiceConversationHandle } from "./VoiceConversation";
 import { Menu, MenuItem, MenuLabel, MenuSep, MenuToggle } from "./ui";
 
 export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -37,7 +37,6 @@ export interface ComposerProps {
   speechLanguage: string;
   recognitionMode: "browser" | "local";
   autoSendVoice: boolean;
-  liveVoiceEnabled: boolean;
   bargeIn: boolean;
   speaking: boolean;
   onVoiceStart?: () => void;
@@ -65,7 +64,7 @@ export default function Composer(p: ComposerProps) {
   const finalTranscriptRef = useRef("");
   const monitorAbortRef = useRef<AbortController | null>(null);
   const monitorCleanupRef = useRef<(() => void) | null>(null);
-  const liveVoiceRef = useRef<LiveVoiceCallHandle>(null);
+  const liveVoiceRef = useRef<VoiceConversationHandle>(null);
   const recognitionFailedRef = useRef(false);
   const recognitionNoSpeechRef = useRef(false);
   const imageRef = useRef<HTMLInputElement>(null);
@@ -155,10 +154,10 @@ export default function Composer(p: ComposerProps) {
   const pick = (ref: RefObject<HTMLInputElement>) => { setMenu(null); setTimeout(() => ref.current?.click(), 0); };
   const hasTools = p.research || p.location || p.alwaysResearch || p.alwaysLocation;
   const canSend = !!p.text.trim() || p.files.length > 0;
-  const voiceChatReady = p.liveVoiceEnabled;
 
   function startVoiceChat() {
-    if (!voiceChatReady || p.sending || p.text.trim() || p.files.length > 0) return;
+    if (p.sending || listening || stopping || p.text.trim() || p.files.length > 0) return;
+    p.onVoiceStart?.();
     setVoiceNotice(null);
     setVoiceConversationActive(true);
     liveVoiceRef.current?.start();
@@ -327,8 +326,13 @@ export default function Composer(p: ComposerProps) {
 
   return (
     <div className="composer">
-      <LiveVoiceCall ref={liveVoiceRef} open={voiceConversationActive} enabled={p.liveVoiceEnabled}
+      <VoiceConversation ref={liveVoiceRef} open={voiceConversationActive}
         language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
+        recognitionMode={p.recognitionMode}
+        voiceURI={prefs.voiceURI}
+        voiceRate={prefs.voiceRate}
+        voicePitch={prefs.voicePitch}
+        voiceVolume={prefs.voiceVolume}
         onClose={() => setVoiceConversationActive(false)}
         onDelegation={p.onLiveVoiceDelegation ?? (() => {})} />
       {monitoringBargeIn && <p className="voice-session" role="status">Listening locally for an interruption; microphone audio is not uploaded.</p>}
@@ -344,7 +348,7 @@ export default function Composer(p: ComposerProps) {
             ))}
             {p.research && <li className="tag"><Globe size={14} /> Web research<button className="icon-btn sm" onClick={() => p.setResearch(false)} aria-label="Turn off web research"><X size={13} /></button></li>}
             {p.location && <li className="tag"><MapPin size={14} /> Location<button className="icon-btn sm" onClick={p.toggleLocation} aria-label="Stop sharing location"><X size={13} /></button></li>}
-            {p.alwaysResearch && <li className="tag"><Globe size={14} /> Web research always on<button className="icon-btn sm" onClick={() => p.setAlwaysResearch(false)} aria-label="Turn off persistent web research"><X size={13} /></button></li>}
+            {p.alwaysResearch && <li className="tag"><Globe size={14} /> Auto-search when useful<button className="icon-btn sm" onClick={() => p.setAlwaysResearch(false)} aria-label="Turn off automatic web research"><X size={13} /></button></li>}
             {p.alwaysLocation && <li className="tag"><MapPin size={14} /> Location always on<button className="icon-btn sm" onClick={p.toggleAlwaysLocation} aria-label="Turn off persistent location sharing"><X size={13} /></button></li>}
           </ul>
         )}
@@ -372,11 +376,11 @@ export default function Composer(p: ComposerProps) {
             {listening ? <MicOff size={17} /> : <Mic size={17} />}
           </button>
           <button className="icon-btn voice-call-start" onClick={startVoiceChat}
-              disabled={!p.liveVoiceEnabled || p.sending || !!p.text.trim() || p.files.length > 0}
+              disabled={p.sending || listening || stopping || !!p.text.trim() || p.files.length > 0}
               aria-label="Start voice chat"
-              title={!p.liveVoiceEnabled
-                ? "Real-time voice is not configured. Set OPENAI_LIVE_API_KEY on the backend."
-                : p.text.trim() || p.files.length > 0 ? "Send or clear the current draft before starting voice chat." : "Start a real-time voice conversation."}>
+              title={p.text.trim() || p.files.length > 0
+                ? "Send or clear the current draft before starting voice chat."
+                : "Start a voice conversation using your device's speech features."}>
               <AudioLines size={19} />
           </button>
           {p.onToggleVoiceResponses && (
@@ -423,7 +427,7 @@ export default function Composer(p: ComposerProps) {
           <MenuSep />
           <MenuLabel>Keep on until you turn it off</MenuLabel>
           <MenuToggle icon={<Globe size={17} />} checked={p.alwaysResearch} onChange={p.setAlwaysResearch} disabled={p.sending || !p.alwaysResearchReady || (!p.canResearch && !p.alwaysResearch)}
-            hint={p.canResearch ? "Search all configured web providers when useful. Your message and recent context are shared with each; capped at 20 requests/hour, and provider credits or charges may apply." : "Not configured on the server"}>Always research</MenuToggle>
+            hint={p.canResearch ? "Automatically search only when current facts or explicit research would help. Greetings and ordinary conversation stay in chat. Your message and recent context may be shared with configured providers; quotas or fees may apply." : "Not configured on the server"}>Auto-search when useful</MenuToggle>
           <MenuToggle icon={<MapPin size={17} />} checked={p.alwaysLocation} onChange={() => { setMenu(null); p.toggleAlwaysLocation(); }} disabled={p.sending || p.locating}
             hint={p.locating ? "Getting your current position…" : "Shares fresh fixes with every message; location-aware questions request one fix even when this is off. Tracking pauses when this tab is hidden"}>Always share location</MenuToggle>
         </Menu>

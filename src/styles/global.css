@@ -231,6 +231,17 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .voice-call-action.end .voice-call-control-icon { color: #fff; background: #171a33; }
 .voice-call-action.end:hover .voice-call-control-icon { background: #343954; }
 .voice-call-footnote { color: var(--ink-3); font-size: .74rem; text-align: center; }
+@media (max-width: 560px) {
+  .voice-call-backdrop { gap: .65rem; padding: calc(.75rem + env(safe-area-inset-top)) calc(.75rem + env(safe-area-inset-right)) calc(.75rem + env(safe-area-inset-bottom)) calc(.75rem + env(safe-area-inset-left)); }
+  .voice-call-center { gap: .55rem; overflow-y: auto; }
+  .voice-orb-shell { width: min(44vw, 190px); margin-bottom: .15rem; }
+  .voice-call-footnote { max-width: 40rem; margin: 0 auto; font-size: .68rem; line-height: 1.4; }
+}
+@media (max-height: 650px) {
+  .voice-call-backdrop { gap: .5rem; }
+  .voice-orb-shell { width: min(32vh, 190px); margin-bottom: 0; }
+  .voice-call-center { gap: .4rem; overflow-y: auto; }
+}
 .plus-btn { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: transparent; color: var(--ink-2); transition: background .15s, transform .2s; }
 .plus-btn:hover, .plus-btn.open { background: var(--surface-2); color: var(--ink); } .plus-btn.open svg { transform: rotate(45deg); } .plus-btn svg { transition: transform .2s; }
 .send { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--primary); color: var(--primary-ink); transition: filter .15s; } .send:hover:not(:disabled) { filter: brightness(1.1); }

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Archive, Check, Database, Info, KeyRound, LogOut, MessageSquare, Monitor, Moon, Palette, RotateCcw, Sun, Trash2, User, Volume2 } from "lucide-react";
-import { API_BASE, api } from "../lib/api";
+import { API_BASE } from "../lib/api";
 import { STATUS_LABEL, useServiceStatus } from "../lib/useServiceStatus";
 import { useAuth } from "../context/AuthContext";
 import { useChats } from "../context/ChatsContext";
@@ -54,7 +54,6 @@ export default function Settings() {
   const [localSpeechMessage, setLocalSpeechMessage] = useState<string | null>(null);
   const [checkingLocalSpeech, setCheckingLocalSpeech] = useState(true);
   const [installingLocalSpeech, setInstallingLocalSpeech] = useState(false);
-  const [liveVoiceEnabled, setLiveVoiceEnabled] = useState<boolean | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -83,14 +82,6 @@ export default function Settings() {
     });
     return () => { active = false; };
   }, [prefs.voiceLanguage]);
-
-  useEffect(() => {
-    let active = true;
-    void api<{ enabled: boolean }>("/voice/status")
-      .then((result) => { if (active) setLiveVoiceEnabled(result.enabled === true); })
-      .catch(() => { if (active) setLiveVoiceEnabled(false); });
-    return () => { active = false; };
-  }, []);
 
   async function installLocalSpeechPack() {
     setInstallingLocalSpeech(true);
@@ -343,10 +334,8 @@ export default function Settings() {
                 <Switch label="Send dictated speech automatically" checked={prefs.autoSendVoice}
                   onChange={(value) => set({ autoSendVoice: value })} />
               </Row>
-              <Row title="Real-time voice chat" hint={liveVoiceEnabled === true
-                ? "Streams microphone audio over an authenticated WebSocket. DreamLine handles delegated answers and saves them in the current conversation."
-                : "Unavailable until OPENAI_LIVE_API_KEY is set in the backend environment. Live audio is sent to OpenAI and may incur usage charges."}>
-                <span className="small">{liveVoiceEnabled === null ? "Checking…" : liveVoiceEnabled ? "Ready" : "Not configured"}</span>
+              <Row title="Voice conversation" hint="Uses device/browser speech recognition and speech playback; it does not require OpenAI Realtime. Browser recognition may process audio remotely. Assistant answers use the server-selected AI model, whose availability and usage limits depend on server configuration.">
+                <span className="small">Uses speech settings</span>
               </Row>
               <Row title="Interrupt speech when I speak" hint="Uses a local Web Audio volume detector only while a reply is being spoken; echo cancellation/noise suppression depend on your browser and microphone.">
                 <Switch label="Interrupt speech when I speak" checked={prefs.bargeIn} onChange={(value) => set({ bargeIn: value })} />
