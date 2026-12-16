@@ -307,9 +307,9 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .job-excerpt { margin: 0; padding: .7rem; border-radius: var(--r-md); background: var(--surface); color: var(--ink-2); font-size: .87rem; }
 .job-opportunity > .small svg { vertical-align: -2px; }
 .forecast { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: .5rem; } .forecast li { display: grid; gap: .1rem; padding: .6rem; background: var(--surface-2); border-radius: var(--r-md); text-align: center; } .forecast strong { font-size: 1.15rem; }
-.places { display: grid; gap: .5rem; } .places li { display: grid; gap: .15rem; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: var(--r-md); } .places a { display: inline-flex; align-items: center; gap: .25rem; margin-right: .6rem; }
+.places { display: grid; gap: .5rem; min-width: 0; } .places li { display: grid; gap: .15rem; min-width: 0; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: var(--r-md); } .places a { display: inline-flex; align-items: center; gap: .25rem; min-width: 0; margin-right: .6rem; overflow-wrap: anywhere; } .places p { margin: .3rem 0 0; overflow-wrap: anywhere; }
 .nearby-page { gap: 1rem; }
-.nearby-page .panel { gap: 1rem; }
+.nearby-page .panel { min-width: 0; gap: 1rem; }
 .nearby-location-panel { border-top: 3px solid var(--primary); }
 .nearby-section-heading, .nearby-control-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .nearby-section-heading h2 { margin-bottom: .2rem; }

@@ -53,6 +53,20 @@ function movedBeyondReliableThreshold(
   return distanceBetweenCoordinates(first, second) > movementThreshold;
 }
 
+function cleanResearchExcerpt(content: string) {
+  const cleaned = content
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/[`*_~|>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 360 ? `${cleaned.slice(0, 357).trimEnd()}...` : cleaned;
+}
+
 export default function NearbyPage() {
   const toast = useToast();
   const device = useDeviceLocation();
@@ -87,10 +101,6 @@ export default function NearbyPage() {
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
   const locationAccuracyMeters = device.coords?.accuracy ?? Infinity;
   const geocodeAccuracyLimit = preciseLookup ? MAX_PRECISE_GEOCODE_ACCURACY_METERS : 5000;
-  const geocoderLabelsDiffer = Boolean(
-    place?.providerMatches &&
-    new Set(place.providerMatches.map((match) => match.label.toLocaleLowerCase())).size > 1
-  );
   const nativeApp = isNativeApp();
   const wakeLockSupported = !nativeApp && typeof navigator !== "undefined" && "wakeLock" in navigator;
   const browserLocationHelp = /iPhone|iPad|iPod/i.test(navigator.userAgent)
@@ -661,27 +671,31 @@ export default function NearbyPage() {
             </div>
             <label className="check">
               <input type="checkbox" checked={preciseLookup} onChange={(event) => setPreciseLookup(event.target.checked)} />
-              <span>Use precise address lookup (sends full coordinates to all configured geocoders for comparison)</span>
+              <span>Precise address lookup (shares exact coordinates with configured map services)</span>
             </label>
             {preciseLookup && <label className="check">
               <input type="checkbox" checked={researchAreaOnline} disabled={!placeResearchEnabled} onChange={(event) => setResearchAreaOnline(event.target.checked)} />
-              <span>When no street is mapped, search configured web sources for this named area. Only the area label is sent—not your coordinates—and web mentions are not verified addresses.</span>
+              <span>If no street is mapped, search the web for this area name (not your coordinates)</span>
             </label>}
             {preciseLookup && !placeResearchEnabled && <p className="small muted">Area web research is unavailable until a web-search provider is configured.</p>}
             <details className="nearby-details">
               <summary>What gets shared and lookup limits</summary>
-              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 500 m and queries all configured reverse-geocoding providers, including the public OpenStreetMap fallback when enabled; provider quotas may apply, and a street still may not be mapped. Optional web research sends only the returned area label to configured web-search providers. Nearby search remains limited to fixes accurate to 100 m or better. Public OpenStreetMap reverse geocoding is paced to one request per second and may be unavailable or rate-limited.</p>
+              <p className="small muted">Area lookup rounds coordinates to about a 100 m grid; precise lookup shares exact coordinates and requires accuracy within 500 m. Nearby distance search requires accuracy within 100 m. Map coverage can be incomplete.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span>{place.plusCode && <><br /><span className="small">Plus Code: <strong>{place.plusCode}</strong></span></>}<br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
-            {place && preciseLookup && place.providerMatches && place.providerMatches.length > 1 && (
-              <Notice tone="warn">
-                {place.precision === "address"
-                  ? geocoderLabelsDiffer
-                    ? "Configured geocoders returned different street-level candidates. Treat the selected result as unconfirmed and compare the sources:"
-                    : "Multiple configured geocoders returned a street-level result. This is stronger map evidence, but it does not prove your exact position or building:"
-                  : "These are area-level findings, not street-address confirmations. Configured geocoders returned:"}
-                <ul>{place.providerMatches.map((match) => <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>)}</ul>
-              </Notice>
+            {place && preciseLookup && (
+              place.ignoredProviders?.length || (place.providerMatches && place.providerMatches.length > 1)
+            ) && (
+              <details className="nearby-details">
+                <summary>
+                  {place.ignoredProviders?.length
+                    ? `Conflicting map result excluded: ${place.ignoredProviders.map(providerLabel).join(", ")}`
+                    : "Compare map sources"}
+                </summary>
+                <ul>{place.providerMatches?.map((match) => (
+                  <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>
+                ))}</ul>
+              </details>
             )}
             {place && preciseLookup && place.precision !== "address" && !place.providerMatches?.length && (
               <Notice tone="warn">No mapped street-level address was found for this point. Device accuracy describes how precisely the device estimated its position, not whether map data contains a street here. Use the coordinates or Plus Code to identify the point; the area label is not a street address.</Notice>
@@ -698,7 +712,7 @@ export default function NearbyPage() {
                     <li key={`${source.provider}:${source.url}`}>
                       <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
                       <span className="small muted">{source.provider}{source.publishedAt ? ` · Provider date: ${new Date(source.publishedAt).toLocaleDateString()}` : ""}</span>
-                      <p className="small">{source.content}</p>
+                      <p className="small">{cleanResearchExcerpt(source.content)}</p>
                     </li>
                   ))}</ul>}
               </section>
@@ -850,7 +864,7 @@ export default function NearbyPage() {
                         {source.pageRead ? " · page read" : " · search snippet"}
                         {source.publishedAt ? ` · source date ${new Date(source.publishedAt).toLocaleDateString()}` : " · no source date"}
                       </span>
-                      <p className="small">{source.content}</p>
+                      <p className="small">{cleanResearchExcerpt(source.content)}</p>
                     </li>
                   ))}</ul>}
               </section>

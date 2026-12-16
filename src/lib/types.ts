@@ -120,6 +120,7 @@ export interface Geocode {
   plusCode?: string;
   countryCode?: string;
   providerMatches?: { provider: string; label: string; attribution: string; attributionUrl: string }[];
+  ignoredProviders?: string[];
   locality?: string;
   administrativeArea?: string;
   street?: string;

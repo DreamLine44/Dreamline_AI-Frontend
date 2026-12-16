@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Archive, Check, Database, Info, LogOut, MessageSquare, Monitor, Moon, Palette, RotateCcw, Sun, Trash2, User, Volume2 } from "lucide-react";
+import { Archive, Check, Database, Info, KeyRound, LogOut, MessageSquare, Monitor, Moon, Palette, RotateCcw, Sun, Trash2, User, Volume2 } from "lucide-react";
 import { API_BASE, api } from "../lib/api";
 import { STATUS_LABEL, useServiceStatus } from "../lib/useServiceStatus";
 import { useAuth } from "../context/AuthContext";
@@ -39,7 +39,7 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
 }
 
 export default function Settings() {
-  const { user, signOut } = useAuth();
+  const { user, signOut, changePassword, deleteAccount } = useAuth();
   const { theme, setTheme } = useTheme();
   const { prefs, set, reset } = usePrefs();
   const chats = useChats();
@@ -55,6 +55,12 @@ export default function Settings() {
   const [checkingLocalSpeech, setCheckingLocalSpeech] = useState(true);
   const [installingLocalSpeech, setInstallingLocalSpeech] = useState(false);
   const [liveVoiceEnabled, setLiveVoiceEnabled] = useState<boolean | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [securityBusy, setSecurityBusy] = useState(false);
+  const [confirmAccountDelete, setConfirmAccountDelete] = useState(false);
+  const [accountPassword, setAccountPassword] = useState("");
 
   useEffect(() => {
     if (!("speechSynthesis" in window)) return;
@@ -132,6 +138,46 @@ export default function Settings() {
     finally { setBusy(false); }
   }
 
+  async function updatePassword() {
+    if (newPassword.length < 10) {
+      toast.error("New password must be at least 10 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error("The new password fields do not match.");
+      return;
+    }
+    setSecurityBusy(true);
+    try {
+      await changePassword(currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      toast.success("Password changed. Sign in again.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not change your password.");
+    } finally {
+      setSecurityBusy(false);
+    }
+  }
+
+  async function removeAccount(password: string) {
+    setConfirmAccountDelete(false);
+    setSecurityBusy(true);
+    try {
+      const browserDataCleared = await deleteAccount(password);
+      if (browserDataCleared) {
+        toast.success("Your account, server-side data and saved browser data were deleted.");
+      } else {
+        toast.error("Your account was deleted, but this browser did not allow saved account data to be cleared. Remove DreamLine site data in your browser settings.");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete your account.");
+    } finally {
+      setSecurityBusy(false);
+    }
+  }
+
   async function archiveAll() {
     setConfirmArchiveAll(false); setBusy(true);
     try {
@@ -155,7 +201,13 @@ export default function Settings() {
   function clearBrowserData() {
     try {
       Object.keys(localStorage)
-        .filter((key) => key.startsWith("dreamline.research.") || key.startsWith("dreamline.draft."))
+        .filter((key) =>
+          key.startsWith("dreamline.research.") ||
+          key.startsWith("dreamline.draft.") ||
+          key.startsWith("dreamline.location.") ||
+          key.startsWith("dreamline.motion.") ||
+          key.startsWith("dreamline.autoResearch.")
+        )
         .forEach((key) => localStorage.removeItem(key));
     } catch {
       toast.error("Browser storage is unavailable; saved drafts and research data could not be cleared.");
@@ -188,6 +240,21 @@ export default function Settings() {
               </dl>
               <p className="small muted">For security, sessions last 15 minutes. If one expires you’ll be asked to sign in again.</p>
               <div><button className="btn" onClick={signOut}><LogOut size={18} /> Sign out</button></div>
+              <Row title="Change password" hint="Changing your password immediately revokes existing sessions.">
+                <div className="row wrap">
+                  <input className="input" type="password" placeholder="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
+                  <input className="input" type="password" placeholder="New password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" />
+                  <input className="input" type="password" placeholder="Confirm new password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" />
+                  <button className="btn" onClick={() => void updatePassword()} disabled={securityBusy}>
+                    {securityBusy ? <Spinner /> : <><KeyRound size={16} /> Change</>}
+                  </button>
+                </div>
+              </Row>
+              <Row title="Delete account" hint="Permanently deletes this account and all server-side conversations, memories, research tasks and usage records.">
+                <button className="btn danger-outline" onClick={() => setConfirmAccountDelete(true)} disabled={securityBusy}>
+                  <Trash2 size={16} /> Delete account
+                </button>
+              </Row>
             </section>
           )}
 
@@ -362,6 +429,15 @@ export default function Settings() {
       {confirmArchiveAll && (
         <ConfirmDialog title="Archive all conversations?" confirmLabel="Archive all" onConfirm={() => void archiveAll()} onCancel={() => setConfirmArchiveAll(false)}>
           <p>Every conversation will move to Archived, where you can restore it later. The operation can also be undone now.</p>
+        </ConfirmDialog>
+      )}
+      {confirmAccountDelete && (
+        <ConfirmDialog title="Delete this account permanently?" confirmLabel="Delete account" danger onConfirm={() => void removeAccount(accountPassword)} onCancel={() => { setConfirmAccountDelete(false); setAccountPassword(""); }}>
+          <p>Enter your password to permanently delete this account and all server-side account data.</p>
+          <label className="field">
+            Password
+            <input className="input" type="password" value={accountPassword} onChange={(event) => setAccountPassword(event.target.value)} autoComplete="current-password" />
+          </label>
         </ConfirmDialog>
       )}
     </div>

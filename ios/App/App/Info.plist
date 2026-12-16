@@ -54,6 +54,8 @@
 	<string>DreamLine AI uses background location only when you explicitly enable continuous tracking, and it will show location access while tracking.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>DreamLine AI uses the camera only after you choose Camera view to capture and inspect the surroundings.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>DreamLine AI uses the microphone only after you start dictation or live voice.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>DreamLine AI optionally uses motion sensors to provide a rough activity and orientation estimate.</string>
 	<key>UIBackgroundModes</key>
