@@ -23,7 +23,6 @@ export interface Prefs {
   autoSpeak: boolean;
   recognitionMode: RecognitionMode;
   autoSendVoice: boolean;
-  localContinuousVoice: boolean;
   bargeIn: boolean;
 }
 
@@ -45,7 +44,6 @@ export const DEFAULT_PREFS: Prefs = {
   autoSpeak: false,
   recognitionMode: "browser",
   autoSendVoice: false,
-  localContinuousVoice: false,
   bargeIn: false
 };
 
@@ -56,20 +54,21 @@ function read(): Prefs {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
-      const saved = JSON.parse(raw) as Partial<Prefs>;
+      const savedPrefs = JSON.parse(raw) as Partial<Prefs> & Record<string, unknown>;
+      delete savedPrefs.localContinuousVoice;
+      delete savedPrefs.voiceConversationEnabled;
       return {
         ...DEFAULT_PREFS,
-        ...saved,
-        voiceLanguage: saved.voiceLanguage === "es-ES" ? "es-ES" : "en-US",
-        voiceURI: typeof saved.voiceURI === "string" ? saved.voiceURI.slice(0, 256) : "",
-        voiceRate: typeof saved.voiceRate === "number" && Number.isFinite(saved.voiceRate) ? Math.min(1.5, Math.max(0.75, saved.voiceRate)) : 1,
-        voicePitch: typeof saved.voicePitch === "number" && Number.isFinite(saved.voicePitch) ? Math.min(2, Math.max(0.5, saved.voicePitch)) : 1,
-        voiceVolume: typeof saved.voiceVolume === "number" && Number.isFinite(saved.voiceVolume) ? Math.min(1, Math.max(0, saved.voiceVolume)) : 1,
-        autoSpeak: saved.autoSpeak === true,
-        recognitionMode: saved.recognitionMode === "local" ? "local" : "browser",
-        autoSendVoice: saved.autoSendVoice === true,
-        localContinuousVoice: saved.localContinuousVoice === true,
-        bargeIn: saved.bargeIn === true
+        ...savedPrefs,
+        voiceLanguage: savedPrefs.voiceLanguage === "es-ES" ? "es-ES" : "en-US",
+        voiceURI: typeof savedPrefs.voiceURI === "string" ? savedPrefs.voiceURI.slice(0, 256) : "",
+        voiceRate: typeof savedPrefs.voiceRate === "number" && Number.isFinite(savedPrefs.voiceRate) ? Math.min(1.5, Math.max(0.75, savedPrefs.voiceRate)) : 1,
+        voicePitch: typeof savedPrefs.voicePitch === "number" && Number.isFinite(savedPrefs.voicePitch) ? Math.min(2, Math.max(0.5, savedPrefs.voicePitch)) : 1,
+        voiceVolume: typeof savedPrefs.voiceVolume === "number" && Number.isFinite(savedPrefs.voiceVolume) ? Math.min(1, Math.max(0, savedPrefs.voiceVolume)) : 1,
+        autoSpeak: savedPrefs.autoSpeak === true,
+        recognitionMode: savedPrefs.recognitionMode === "local" ? "local" : "browser",
+        autoSendVoice: savedPrefs.autoSendVoice === true,
+        bargeIn: savedPrefs.bargeIn === true
       };
     }
   } catch { /* storage blocked or corrupted: fall back to defaults */ }

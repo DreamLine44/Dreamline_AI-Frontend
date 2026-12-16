@@ -40,7 +40,7 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
         <h2><BriefcaseBusiness size={19} /> Job finder</h2>
         {result && <span className="pill ok">{result.opportunities.length} leads</span>}
       </div>
-      <p className="muted small">Search current web indexes for roles across experience levels. Enter the country or region you want; results still need checking against the source listing.</p>
+      <p className="muted small">Search live web indexes for recent openings across experience levels. Older and undated sources are labeled; the source itself must still confirm that a role is open.</p>
       {enabled === false && <Notice tone="warn">Live web search is not configured on the server.</Notice>}
       <form className="job-search-form" onSubmit={search}>
         <label className="field">Role or keywords
@@ -71,7 +71,7 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
           </div>
           <Notice tone="warn">{result.notice}</Notice>
           {result.opportunities.length > 0 && (
-            <p className="small muted">Sorted by source-indicated recruiting status, nearest stated future deadline, then newest source date. Source dates may not be job posting dates.</p>
+            <p className="small muted">Sorted by source-date freshness first, then source-indicated recruiting status and nearest stated future deadline. Source dates may not be job posting dates.</p>
           )}
           {result.opportunities.length === 0 ? (
             <div className="empty">
@@ -109,7 +109,7 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
                           </>
                         ) : `No contact details found in the ${detailSource}`}
                       </span></p>
-                      <p><strong>Source date</strong><span>{job.source.publishedAt ? formatDate(job.source.publishedAt) : "Not provided"} <small>(may not be the job posting date)</small></span></p>
+                      <p><strong>Source date</strong><span>{job.source.publishedAt ? formatDate(job.source.publishedAt) : "Not provided"} <small>({sourceFreshnessLabel(job.source.freshness)}; this may not be the job posting date)</small></span></p>
                     </div>
                     <p className="job-excerpt">{job.excerpt}</p>
                     <div className="row wrap small muted">
@@ -134,4 +134,13 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
 function formatDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
+}
+
+function sourceFreshnessLabel(freshness: JobSearchResult["opportunities"][number]["source"]["freshness"]) {
+  switch (freshness) {
+    case "recent": return "dated within 30 days";
+    case "older": return "dated 31-180 days ago; verify availability";
+    case "stale": return "dated over 180 days ago; may be outdated";
+    case "undated": return "date unavailable; verify availability";
+  }
 }

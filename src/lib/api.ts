@@ -65,7 +65,15 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   const response = await send(path, options);
   if (response.status === 204) return undefined as T;
   const payload = await response.json().catch(() => null);
-  return payload?.data as T;
+  if (!payload || typeof payload !== "object" || payload.success !== true || !Object.hasOwn(payload, "data")) {
+    throw new ApiError(
+      "The server returned an invalid response. Please try again.",
+      response.status,
+      "INVALID_RESPONSE",
+      typeof payload?.requestId === "string" ? payload.requestId : undefined
+    );
+  }
+  return payload.data as T;
 }
 
 /** Request that returns a file (project audit). */
@@ -80,3 +88,12 @@ export async function apiStream(path: string, options: Options): Promise<Respons
 }
 
 export const API_BASE = BASE;
+
+export function websocketUrl(path: string): string {
+  const url = new URL(BASE, window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}

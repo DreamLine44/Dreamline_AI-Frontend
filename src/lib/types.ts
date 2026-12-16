@@ -44,7 +44,8 @@ export interface PlaceResearchResult {
   searchedAt: string;
   partial: boolean;
   providers: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
-  sources: (Source & { content: string })[];
+  pageReads: { attempted: number; succeeded: number; provider: string | null };
+  sources: (Source & { content: string; pageRead?: boolean })[];
 }
 export interface JobOpportunity {
   title: string;
@@ -59,7 +60,7 @@ export interface JobOpportunity {
   salary: string | null;
   contacts: { emails: string[]; phones: string[] };
   excerpt: string;
-  source: { title: string; url: string; provider: string; pageRead: boolean; publishedAt?: string };
+  source: { title: string; url: string; provider: string; pageRead: boolean; freshness: "recent" | "undated" | "older" | "stale"; publishedAt?: string };
 }
 export interface JobSearchResult {
   role: string;

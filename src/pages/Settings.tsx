@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Archive, Check, Database, Info, LogOut, MessageSquare, Monitor, Moon, Palette, RotateCcw, Sun, Trash2, User, Volume2 } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, api } from "../lib/api";
 import { STATUS_LABEL, useServiceStatus } from "../lib/useServiceStatus";
 import { useAuth } from "../context/AuthContext";
 import { useChats } from "../context/ChatsContext";
@@ -54,6 +54,7 @@ export default function Settings() {
   const [localSpeechMessage, setLocalSpeechMessage] = useState<string | null>(null);
   const [checkingLocalSpeech, setCheckingLocalSpeech] = useState(true);
   const [installingLocalSpeech, setInstallingLocalSpeech] = useState(false);
+  const [liveVoiceEnabled, setLiveVoiceEnabled] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!("speechSynthesis" in window)) return;
@@ -76,6 +77,14 @@ export default function Settings() {
     });
     return () => { active = false; };
   }, [prefs.voiceLanguage]);
+
+  useEffect(() => {
+    let active = true;
+    void api<{ enabled: boolean }>("/voice/status")
+      .then((result) => { if (active) setLiveVoiceEnabled(result.enabled === true); })
+      .catch(() => { if (active) setLiveVoiceEnabled(false); });
+    return () => { active = false; };
+  }, []);
 
   async function installLocalSpeechPack() {
     setInstallingLocalSpeech(true);
@@ -244,7 +253,7 @@ export default function Settings() {
                 <select className="select sm" aria-label="Speech recognition processing" value={prefs.recognitionMode}
                   onChange={(event) => {
                     const recognitionMode = event.target.value === "local" ? "local" : "browser";
-                    set(recognitionMode === "local" ? { recognitionMode } : { recognitionMode, localContinuousVoice: false });
+                    set({ recognitionMode });
                   }}>
                   <option value="browser">Browser service</option>
                   <option value="local">On-device only</option>
@@ -265,12 +274,12 @@ export default function Settings() {
               </Row>
               <Row title="Send dictated speech automatically" hint="Off by default. When enabled, a completed transcript is sent through this authenticated conversation without a review step.">
                 <Switch label="Send dictated speech automatically" checked={prefs.autoSendVoice}
-                  onChange={(value) => set(value ? { autoSendVoice: true } : { autoSendVoice: false, localContinuousVoice: false })} />
+                  onChange={(value) => set({ autoSendVoice: value })} />
               </Row>
-              <Row title="Continue voice conversation" hint="After you start voice chat, listen again after each reply. Requires an installed on-device speech pack, automatic sending, and spoken replies. Microphone access is only active during the session.">
-                <Switch label="Continue voice conversation" checked={prefs.localContinuousVoice}
-                  disabled={!prefs.autoSendVoice || !prefs.autoSpeak || prefs.recognitionMode !== "local" || localSpeechAvailability !== "available"}
-                  onChange={(value) => set({ localContinuousVoice: value })} />
+              <Row title="Real-time voice chat" hint={liveVoiceEnabled === true
+                ? "Streams microphone audio over an authenticated WebSocket. DreamLine handles delegated answers and saves them in the current conversation."
+                : "Unavailable until OPENAI_LIVE_API_KEY is set in the backend environment. Live audio is sent to OpenAI and may incur usage charges."}>
+                <span className="small">{liveVoiceEnabled === null ? "Checking…" : liveVoiceEnabled ? "Ready" : "Not configured"}</span>
               </Row>
               <Row title="Interrupt speech when I speak" hint="Uses a local Web Audio volume detector only while a reply is being spoken; echo cancellation/noise suppression depend on your browser and microphone.">
                 <Switch label="Interrupt speech when I speak" checked={prefs.bargeIn} onChange={(value) => set({ bargeIn: value })} />
@@ -295,9 +304,9 @@ export default function Settings() {
                 <input aria-label="Playback volume" type="range" min="0" max="1" step="0.05" value={prefs.voiceVolume}
                   onChange={(event) => set({ voiceVolume: Number(event.target.value) })} />
               </Row>
-              <Row title="Read replies aloud automatically" hint="Uses your device's built-in browser speech synthesis; no audio is uploaded. Required for continuous voice chat.">
+              <Row title="Read text replies aloud automatically" hint="Uses your device's built-in browser speech synthesis. Real-time voice chat has its own streamed audio.">
                 <Switch label="Read replies aloud automatically" checked={prefs.autoSpeak}
-                  onChange={(value) => set(value ? { autoSpeak: true } : { autoSpeak: false, localContinuousVoice: false })} />
+                  onChange={(value) => set({ autoSpeak: value })} />
               </Row>
               <Row title="Test speech playback">
                 <button className="btn" onClick={testVoice}><Volume2 size={16} /> Test voice</button>

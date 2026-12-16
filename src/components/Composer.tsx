@@ -4,6 +4,7 @@ import { formatBytes } from "../lib/format";
 import { usePrefs } from "../context/PreferencesContext";
 import { createSpeechRecognition, type SpeechRecognitionLike, type VoiceAssistantStatus } from "../lib/speech";
 import { monitorLocalSpeech } from "../lib/voiceActivity";
+import LiveVoiceCall, { type LiveVoiceCallHandle } from "./LiveVoiceCall";
 import { Menu, MenuItem, MenuLabel, MenuSep, MenuToggle } from "./ui";
 
 export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -19,17 +20,6 @@ const ACCEPT_IMAGES = [...IMAGE_TYPES].join(",");
 const ACCEPT_FILES = [...TEXT_EXT].map((e) => `.${e}`).join(",");
 
 export type VoiceCompletionResult = "command" | "submitted" | "keep";
-
-const VOICE_CALL_STATUS: Record<VoiceAssistantStatus, string> = {
-  idle: "Ready when you are",
-  listening: "Listening",
-  transcribing: "Working on that",
-  thinking: "DreamLine is thinking",
-  using_tool: "Checking your request",
-  speaking: "Speaking",
-  interrupted: "Listening again",
-  unavailable: "Voice needs attention"
-};
 
 function Thumb({ file }: { file: File }) {
   const [src, setSrc] = useState<string>();
@@ -47,14 +37,13 @@ export interface ComposerProps {
   speechLanguage: string;
   recognitionMode: "browser" | "local";
   autoSendVoice: boolean;
-  localContinuousVoice: boolean;
+  liveVoiceEnabled: boolean;
   bargeIn: boolean;
   speaking: boolean;
-  voiceStatus: VoiceAssistantStatus;
   onVoiceStart?: () => void;
-  onVoiceComplete?: (text: string, autoSend: boolean, voiceCall?: boolean) => VoiceCompletionResult | Promise<VoiceCompletionResult>;
+  onVoiceComplete?: (text: string, autoSend: boolean) => VoiceCompletionResult | Promise<VoiceCompletionResult>;
   onVoiceState?: (state: VoiceAssistantStatus) => void;
-  onVoiceCallState?: (active: boolean) => void;
+  onLiveVoiceDelegation?: (transcript: string, delegationId: string, sendResult: (content: string) => void) => void;
   onToggleVoiceResponses?: () => void;
   sending: boolean; preparingSend: boolean; queuedCount: number; onSend: () => void; onStop: () => void;
   maxInputBytes: number;
@@ -71,20 +60,14 @@ export default function Composer(p: ComposerProps) {
   const [stopping, setStopping] = useState(false);
   const [monitoringBargeIn, setMonitoringBargeIn] = useState(false);
   const [voiceConversationActive, setVoiceConversationActive] = useState(false);
-  const [voiceMuted, setVoiceMuted] = useState(false);
-  const [completionPending, setCompletionPending] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const finalTranscriptRef = useRef("");
-  const voiceConversationActiveRef = useRef(false);
   const monitorAbortRef = useRef<AbortController | null>(null);
   const monitorCleanupRef = useRef<(() => void) | null>(null);
-  const endVoiceButtonRef = useRef<HTMLButtonElement>(null);
-  const voiceCloseRef = useRef<() => void>(() => {});
+  const liveVoiceRef = useRef<LiveVoiceCallHandle>(null);
   const recognitionFailedRef = useRef(false);
   const recognitionNoSpeechRef = useRef(false);
-  const voiceCallStateRef = useRef(p.onVoiceCallState);
-  voiceCallStateRef.current = p.onVoiceCallState;
   const imageRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -111,81 +94,16 @@ export default function Composer(p: ComposerProps) {
     recognition?.abort();
     monitorAbortRef.current?.abort();
     monitorCleanupRef.current?.();
-    voiceCallStateRef.current?.(false);
   }, []);
 
   useEffect(() => {
-    if (
-      !voiceConversationActive ||
-      voiceMuted ||
-      !prefs.localContinuousVoice ||
-      !prefs.autoSendVoice ||
-      !prefs.autoSpeak ||
-      p.recognitionMode !== "local" ||
-      p.sending ||
-      p.speaking ||
-      p.voiceStatus === "speaking" ||
-      p.voiceStatus === "unavailable" ||
-      listening ||
-      completionPending
-    ) return;
-    const timer = window.setTimeout(() => startVoiceInput(), 250);
-    return () => window.clearTimeout(timer);
-  }, [voiceConversationActive, voiceMuted, completionPending, prefs.localContinuousVoice, prefs.autoSendVoice, prefs.autoSpeak, p.recognitionMode, p.sending, p.speaking, p.voiceStatus, listening]);
-
-  useEffect(() => {
-    if (!voiceConversationActive) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        voiceCloseRef.current();
-      }
-    };
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    endVoiceButtonRef.current?.focus();
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener("keydown", onKeyDown);
-      previous?.focus();
-    };
-  }, [voiceConversationActive]);
-
-  useEffect(() => {
-    voiceCallStateRef.current?.(voiceConversationActive);
-  }, [voiceConversationActive]);
-
-  useEffect(() => {
-    if (!voiceConversationActive) return;
-    if (prefs.localContinuousVoice && prefs.autoSendVoice && prefs.autoSpeak && p.recognitionMode === "local") return;
-    voiceConversationActiveRef.current = false;
-    setVoiceConversationActive(false);
-    const recognition = recognitionRef.current;
-    recognitionRef.current = null;
-    recognition?.abort();
-    setListening(false);
-    monitorAbortRef.current?.abort();
-    monitorCleanupRef.current?.();
-    monitorCleanupRef.current = null;
-    setMonitoringBargeIn(false);
-    p.onVoiceState?.("idle");
-    setVoiceNotice({ text: "Voice chat stopped because its settings changed." });
-  }, [voiceConversationActive, prefs.localContinuousVoice, prefs.autoSendVoice, prefs.autoSpeak, p.recognitionMode]);
-
-  useEffect(() => {
-    if (!prefs.bargeIn || !p.speaking || p.sending || listening || (voiceConversationActive && voiceMuted)) return;
+    if (!prefs.bargeIn || !p.speaking || p.sending || listening) return;
     const controller = new AbortController();
     monitorAbortRef.current = controller;
     setMonitoringBargeIn(true);
     void monitorLocalSpeech(() => {
       setMonitoringBargeIn(false);
       monitorCleanupRef.current = null;
-      if (prefs.localContinuousVoice && prefs.autoSendVoice && prefs.autoSpeak && p.recognitionMode === "local") {
-        voiceConversationActiveRef.current = true;
-        setVoiceConversationActive(true);
-      }
       startVoiceInput({ interrupted: true });
     }, controller.signal).then((cleanup) => {
       if (controller.signal.aborted) cleanup();
@@ -203,7 +121,7 @@ export default function Composer(p: ComposerProps) {
       if (monitorAbortRef.current === controller) monitorAbortRef.current = null;
       setMonitoringBargeIn(false);
     };
-  }, [prefs.bargeIn, prefs.localContinuousVoice, prefs.autoSendVoice, prefs.autoSpeak, p.recognitionMode, p.speaking, p.sending, listening, voiceConversationActive, voiceMuted]);
+  }, [prefs.bargeIn, p.speaking, p.sending, listening]);
 
   function onKeyDown(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -221,8 +139,6 @@ export default function Composer(p: ComposerProps) {
     if (recognitionRef.current) {
       const recognition = recognitionRef.current;
       recognitionRef.current = null;
-      voiceConversationActiveRef.current = false;
-      setVoiceConversationActive(false);
       recognition.abort();
       setListening(false);
       setStopping(false);
@@ -239,58 +155,13 @@ export default function Composer(p: ComposerProps) {
   const pick = (ref: RefObject<HTMLInputElement>) => { setMenu(null); setTimeout(() => ref.current?.click(), 0); };
   const hasTools = p.research || p.location || p.alwaysResearch || p.alwaysLocation;
   const canSend = !!p.text.trim() || p.files.length > 0;
-  const voiceChatReady = p.localContinuousVoice && p.autoSendVoice && prefs.autoSpeak && p.recognitionMode === "local";
-
-  function stopVoiceSession(notice = "Voice chat ended. Microphone monitoring is off.") {
-    voiceConversationActiveRef.current = false;
-    setVoiceConversationActive(false);
-    setVoiceMuted(false);
-    monitorAbortRef.current?.abort();
-    monitorCleanupRef.current?.();
-    monitorCleanupRef.current = null;
-    const recognition = recognitionRef.current;
-    recognitionRef.current = null;
-    recognition?.abort();
-    setListening(false);
-    setStopping(false);
-    setMonitoringBargeIn(false);
-    p.onVoiceStart?.();
-    voiceCallStateRef.current?.(false);
-    p.onVoiceState?.("idle");
-    setVoiceNotice({ text: notice });
-  }
-  voiceCloseRef.current = stopVoiceSession;
+  const voiceChatReady = p.liveVoiceEnabled;
 
   function startVoiceChat() {
     if (!voiceChatReady || p.sending || p.text.trim() || p.files.length > 0) return;
-    finalTranscriptRef.current = "";
-    setVoiceMuted(false);
     setVoiceNotice(null);
-    voiceConversationActiveRef.current = true;
     setVoiceConversationActive(true);
-    voiceCallStateRef.current?.(true);
-    startVoiceInput();
-  }
-
-  function toggleVoiceMute() {
-    const nextMuted = !voiceMuted;
-    setVoiceMuted(nextMuted);
-    if (nextMuted) {
-      finalTranscriptRef.current = "";
-      const recognition = recognitionRef.current;
-      recognitionRef.current = null;
-      recognition?.abort();
-      setListening(false);
-      setStopping(false);
-      monitorAbortRef.current?.abort();
-      monitorCleanupRef.current?.();
-      monitorCleanupRef.current = null;
-      setMonitoringBargeIn(false);
-      if (!p.sending && !p.speaking) p.onVoiceState?.("idle");
-      setVoiceNotice({ text: "Microphone muted. Tap unmute to continue." });
-    } else {
-      setVoiceNotice({ text: "Microphone on. Listening will resume when ready." });
-    }
+    liveVoiceRef.current?.start();
   }
 
   function stopVoiceInput() {
@@ -315,9 +186,6 @@ export default function Composer(p: ComposerProps) {
     try {
       recognition = createSpeechRecognition(p.recognitionMode);
     } catch (error) {
-      voiceConversationActiveRef.current = false;
-      setVoiceConversationActive(false);
-      voiceCallStateRef.current?.(false);
       const message = error instanceof Error ? error.message : "Speech recognition is unavailable.";
       setVoiceNotice({ text: message, error: true });
       p.onVoiceState?.("unavailable");
@@ -353,9 +221,6 @@ export default function Composer(p: ComposerProps) {
           text: `Voice dictation reached the ${Math.floor(p.maxInputBytes / 1024)} KiB message limit. Shorten it or continue in another message.`,
           error: true
         });
-        voiceConversationActiveRef.current = false;
-        setVoiceConversationActive(false);
-        voiceCallStateRef.current?.(false);
         recognition.abort();
         return;
       }
@@ -372,9 +237,7 @@ export default function Composer(p: ComposerProps) {
       if (event.error === "no-speech") {
         recognitionNoSpeechRef.current = true;
         setVoiceNotice({
-          text: voiceConversationActiveRef.current
-            ? "No speech detected. Still here when you’re ready."
-            : "No speech was detected. Try again."
+          text: "No speech was detected. Try again."
         });
         p.onVoiceState?.("idle");
         return;
@@ -389,9 +252,6 @@ export default function Composer(p: ComposerProps) {
             : "Voice dictation failed. Check your microphone and try again.";
       setVoiceNotice({ text: message, error: true });
       p.onVoiceState?.(event.error === "no-speech" ? "idle" : "unavailable");
-      voiceConversationActiveRef.current = false;
-      setVoiceConversationActive(false);
-      voiceCallStateRef.current?.(false);
     };
     recognition.onend = () => {
       if (recognitionRef.current === recognition) {
@@ -413,9 +273,8 @@ export default function Composer(p: ComposerProps) {
         }
         recognitionFailedRef.current = false;
         if (transcript) {
-          setCompletionPending(true);
           p.onVoiceState?.("transcribing");
-          void Promise.resolve(p.onVoiceComplete?.(transcript, prefs.autoSendVoice, voiceConversationActiveRef.current)).then((result) => {
+          void Promise.resolve(p.onVoiceComplete?.(transcript, prefs.autoSendVoice)).then((result) => {
             if (result === "command") {
               p.setText(startingText);
               setVoiceNotice({ text: "Voice command completed." });
@@ -423,27 +282,16 @@ export default function Composer(p: ComposerProps) {
             } else if (result === "submitted") {
               setVoiceNotice({ text: "Voice message sent through this conversation." });
             } else {
-              if (voiceConversationActiveRef.current) {
-                stopVoiceSession("Voice chat paused so you can review this message.");
-                return;
-              }
               setVoiceNotice({ text: "Dictation ended. Review the transcript before sending." });
               p.onVoiceState?.("idle");
             }
           }).catch((error: unknown) => {
             setVoiceNotice({ text: error instanceof Error ? error.message : "Could not finish the voice request.", error: true });
             p.onVoiceState?.("unavailable");
-          }).finally(() => {
-            setCompletionPending(false);
           });
         } else {
-          if (voiceConversationActiveRef.current) {
-            setVoiceNotice((current) => current?.error ? current : { text: "No speech detected. Still here when you’re ready." });
-            p.onVoiceState?.("idle");
-          } else {
-            setVoiceNotice((current) => current?.error ? current : { text: "No final transcript was returned. Try again.", error: true });
-            p.onVoiceState?.("idle");
-          }
+          setVoiceNotice((current) => current?.error ? current : { text: "No final transcript was returned. Try again.", error: true });
+          p.onVoiceState?.("idle");
         }
       }
     };
@@ -464,9 +312,6 @@ export default function Composer(p: ComposerProps) {
       recognitionRef.current = null;
       setListening(false);
       setStopping(false);
-      voiceConversationActiveRef.current = false;
-      setVoiceConversationActive(false);
-      voiceCallStateRef.current?.(false);
       p.onVoiceState?.("unavailable");
       setVoiceNotice({ text: "Could not start voice dictation. Check microphone permissions and try again.", error: true });
     }
@@ -482,46 +327,10 @@ export default function Composer(p: ComposerProps) {
 
   return (
     <div className="composer">
-      {voiceConversationActive && (
-        <div className="voice-call-backdrop" role="dialog" aria-modal="true" aria-label="DreamLine voice chat">
-          <div className="voice-call-top">
-            <div className="voice-call-brand"><span className="voice-call-brand-mark"><AudioLines size={17} /></span><span>DreamLine voice</span></div>
-            <span className="voice-call-private"><ShieldCheck size={14} /> On-device speech</span>
-          </div>
-          <div className="voice-call-center">
-            <div className={`voice-orb-shell ${p.voiceStatus} ${voiceMuted ? "muted" : ""}`} aria-hidden="true">
-              <span className="voice-orb-halo" />
-              <div className="voice-orb"><img src="/pwa-icon-192.png" alt="" /></div>
-            </div>
-            <h2 className="voice-call-status" aria-live="polite">
-              {voiceMuted ? "Microphone muted" : VOICE_CALL_STATUS[p.voiceStatus]}
-            </h2>
-            <p className="voice-call-hint">
-              {voiceMuted
-                ? "Unmute when you’re ready to speak."
-                : "Speak naturally. DreamLine will listen again after each reply."}
-            </p>
-            {voiceNotice?.error
-              ? <p className="voice-call-error" role="alert">{voiceNotice.text}</p>
-              : p.voiceStatus === "unavailable"
-                ? <p className="voice-call-error" role="status">A voice feature is unavailable. End chat to return to the text conversation.</p>
-                : null}
-          </div>
-          <div className="voice-call-controls">
-            <button className={`voice-call-action ${voiceMuted ? "muted" : ""}`} onClick={toggleVoiceMute}
-              aria-label={voiceMuted ? "Unmute microphone" : "Mute microphone"} aria-pressed={voiceMuted}>
-              <span className="voice-call-control-icon">{voiceMuted ? <MicOff size={23} /> : <Mic size={23} />}</span>
-              <span>{voiceMuted ? "Unmute" : "Mute"}</span>
-            </button>
-            <button ref={endVoiceButtonRef} className="voice-call-action end" onClick={() => stopVoiceSession()}
-              aria-label="End voice chat">
-              <span className="voice-call-control-icon"><X size={25} /></span>
-              <span>End chat</span>
-            </button>
-          </div>
-          <p className="voice-call-footnote">Only the recognized transcript is sent with your messages.</p>
-        </div>
-      )}
+      <LiveVoiceCall ref={liveVoiceRef} open={voiceConversationActive} enabled={p.liveVoiceEnabled}
+        language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
+        onClose={() => setVoiceConversationActive(false)}
+        onDelegation={p.onLiveVoiceDelegation ?? (() => {})} />
       {monitoringBargeIn && <p className="voice-session" role="status">Listening locally for an interruption; microphone audio is not uploaded.</p>}
       <div className={`composer-box ${p.sending ? "busy" : ""}`}>
         {(p.files.length > 0 || hasTools) && (
@@ -551,9 +360,9 @@ export default function Composer(p: ComposerProps) {
             <Plus size={20} />
           </button>
           <button
-            className={`icon-btn voice-btn ${listening ? "listening" : monitoringBargeIn ? "monitoring" : voiceConversationActive ? "voice-active" : ""}`}
+            className={`icon-btn voice-btn ${listening ? "listening" : monitoringBargeIn ? "monitoring" : ""}`}
             onClick={toggleVoiceInput}
-            disabled={stopping || (p.sending && !voiceConversationActive)}
+            disabled={stopping || p.sending}
             aria-label={stopping ? "Stopping voice dictation" : listening ? "Stop voice dictation" : "Start voice dictation"}
             aria-pressed={listening || monitoringBargeIn}
             title={p.recognitionMode === "local"
@@ -562,14 +371,14 @@ export default function Composer(p: ComposerProps) {
           >
             {listening ? <MicOff size={17} /> : <Mic size={17} />}
           </button>
-          {voiceChatReady && (
-            <button className="icon-btn voice-call-start" onClick={startVoiceChat}
-              disabled={p.sending || !!p.text.trim() || p.files.length > 0}
+          <button className="icon-btn voice-call-start" onClick={startVoiceChat}
+              disabled={!p.liveVoiceEnabled || p.sending || !!p.text.trim() || p.files.length > 0}
               aria-label="Start voice chat"
-              title={p.text.trim() || p.files.length > 0 ? "Send or clear the current draft before starting voice chat." : "Start a continuous voice conversation."}>
+              title={!p.liveVoiceEnabled
+                ? "Real-time voice is not configured. Set OPENAI_LIVE_API_KEY on the backend."
+                : p.text.trim() || p.files.length > 0 ? "Send or clear the current draft before starting voice chat." : "Start a real-time voice conversation."}>
               <AudioLines size={19} />
-            </button>
-          )}
+          </button>
           {p.onToggleVoiceResponses && (
             <button className="icon-btn" onClick={p.onToggleVoiceResponses} aria-label={prefs.autoSpeak ? "Mute automatic voice replies" : "Enable automatic voice replies"}
               aria-pressed={prefs.autoSpeak} title={prefs.autoSpeak ? "Mute voice replies" : "Speak replies aloud"}>

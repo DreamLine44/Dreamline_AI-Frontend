@@ -67,7 +67,8 @@ interface Turn {
   responseLanguage: VoiceLanguage;
   researchMode?: "auto" | "search" | "extract";
   voice?: boolean;
-  voiceCall?: boolean;
+  silentVoice?: boolean;
+  onRealtimeResult?: (answer: string | null) => void;
   voiceUsesTool?: boolean;
   motion?: {
     motionSupported: boolean;
@@ -221,6 +222,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const composerTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [speakingMessageKey, setSpeakingMessageKey] = useState<string | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<VoiceAssistantStatus>("idle");
+  const [liveVoiceEnabled, setLiveVoiceEnabled] = useState(false);
   const [confirmVoiceTracking, setConfirmVoiceTracking] = useState(false);
   const [startedHere, setStartedHere] = useState(false); // this view created the conversation, so keep the greeting on top
 
@@ -232,6 +234,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const [showJump, setShowJump] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryCancelRef = useRef<(() => void) | null>(null);
   const lastTurn = useRef<Turn | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
@@ -250,7 +254,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const dragDepth = useRef(0);
   const speechUtterance = useRef<SpeechSynthesisUtterance | null>(null);
-  const voiceCallActiveRef = useRef(false);
 
   function stopSpeaking() {
     const wasSpeaking = speechUtterance.current !== null || speakingMessageKey !== null;
@@ -258,6 +261,18 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     speechUtterance.current = null;
     setSpeakingMessageKey(null);
     setVoiceStatus(wasSpeaking ? "interrupted" : "idle");
+  }
+
+  function stopCurrentResponse() {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+      const cancelRetry = retryCancelRef.current;
+      retryCancelRef.current = null;
+      cancelRetry?.();
+      return;
+    }
+    abortRef.current?.abort();
   }
 
   function pauseSpeaking() {
@@ -328,6 +343,13 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
   useEffect(() => { api<ResearchStatus>("/research/status").then(setResearchStatus).catch(() => setResearchStatus(null)); }, []);
   useEffect(() => {
+    let active = true;
+    void api<{ enabled: boolean }>("/voice/status")
+      .then((result) => { if (active) setLiveVoiceEnabled(result.enabled === true); })
+      .catch(() => { if (active) setLiveVoiceEnabled(false); });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
     try { setAlwaysResearch(localStorage.getItem(alwaysResearchPreferenceKey) === "true"); }
     catch { setAlwaysResearch(false); }
     setAlwaysResearchLoadedFor(alwaysResearchPreferenceKey);
@@ -388,6 +410,9 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   useEffect(() => {
     setThreadError(null);
     if (justCreated.current === id) { justCreated.current = null; return; }
+    if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
+    retryCancelRef.current = null;
     turnGenerationRef.current += 1;
     turnQueueRef.current = [];
     setQueuedCount(0);
@@ -424,7 +449,12 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     return () => ctrl.abort();
   }, [id, lifeGuide, navigate]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => {
+    if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
+    retryCancelRef.current = null;
+    abortRef.current?.abort();
+  }, []);
 
   async function loadOlder() {
     if (!id || olderCursor === null) return;
@@ -529,7 +559,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     switch (command) {
       case "stop":
         stopSpeaking();
-        abortRef.current?.abort();
+        stopCurrentResponse();
         setVoiceStatus("interrupted");
         return;
       case "pause":
@@ -626,7 +656,11 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     return { researchMode: extraction ? "extract" as const : webSearch ? "search" as const : undefined, location };
   }
 
-  async function completeVoiceInput(content: string, autoSend: boolean, voiceCall = false): Promise<VoiceCompletionResult> {
+  async function completeVoiceInput(
+    content: string,
+    autoSend: boolean,
+    onRealtimeResult?: (answer: string | null) => void
+  ): Promise<VoiceCompletionResult> {
     const command = matchVoiceCommand(content);
     if (command) {
       await runVoiceCommand(command);
@@ -676,12 +710,39 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       coords: coords ? locationContextFor(coords) : null,
       responseLanguage: prefs.voiceLanguage,
       voice: true,
-      voiceCall,
+      silentVoice: Boolean(onRealtimeResult),
+      onRealtimeResult,
       voiceUsesTool: Boolean(shouldResearch || intent.location),
       motion: motionTelemetryFor(device, coords)
     };
-    startTurn(turn);
+    if (!startTurn(turn)) return "keep";
     return "submitted";
+  }
+
+  async function handleLiveVoiceDelegation(
+    transcript: string,
+    _delegationId: string,
+    sendResult: (content: string) => void
+  ) {
+    let resultSent = false;
+    const deliver = (content: string) => {
+      if (resultSent) return;
+      resultSent = true;
+      sendResult(content.slice(0, 2_000));
+    };
+    try {
+      const result = await completeVoiceInput(transcript, true, (answer) => {
+        deliver(answer || "I couldn't complete that response. Please try asking again.");
+      });
+      if (result === "command") {
+        deliver("Done. I carried out that voice command.");
+      } else if (result === "keep") {
+        deliver("I couldn't complete that request. Please try again or continue in the text chat.");
+      }
+    } catch (error) {
+      deliver(error instanceof Error ? error.message : "I couldn't complete that request. Please try again.");
+    }
+    if (!resultSent) setVoiceStatus("thinking");
   }
 
   /* ------------------------------------ sending -------------------------------- */
@@ -832,7 +893,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     ]);
     lastTurn.current = turn;
     setSending(true);
-    const voiceTurnActive = () => turn.voice && (!turn.voiceCall || voiceCallActiveRef.current);
+    const voiceTurnActive = () => turn.voice === true;
     if (voiceTurnActive()) setVoiceStatus(turn.voiceUsesTool ? "using_tool" : "thinking");
 
     const ctrl = new AbortController();
@@ -884,6 +945,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           lastPersistedMessageIdRef.current = lastMessage.id;
           setThreadConv(detail.conversation);
           chats.touch(detail.conversation);
+          turn.onRealtimeResult?.(lastMessage.content);
+          turn.onRealtimeResult = undefined;
           return null;
         }
         if (lastMessage?.role === "user" && lastMessage.content === shown) retryMessageId = lastMessage.id;
@@ -938,7 +1001,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           }
           patch((m) => ({ ...m, key: done.assistantMessage?.id ?? m.key, content: visibleAnswer, state: undefined, meta: done.result }));
           if (done.assistantMessage?.id) lastPersistedMessageIdRef.current = done.assistantMessage.id;
-          if (prefs.autoSpeak && (!turn.voiceCall || voiceCallActiveRef.current)) {
+          if (prefs.autoSpeak && !turn.silentVoice) {
             speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
           }
           else if (voiceTurnActive()) setVoiceStatus("idle");
@@ -959,6 +1022,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           previous?.role === "user" &&
           previous.content === shown
         ) {
+          answer = last.content;
           setMessages((prev) => prev.map((message) => {
             if (message.key === userKeyToPersist) return { ...message, key: previous.id };
             if (message.key === botKey) return { ...message, key: last.id, content: last.content, state: undefined };
@@ -1044,8 +1108,30 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
       if (turnGeneration !== turnGenerationRef.current) return null;
+      if (ctrl.signal.aborted && automaticRetryTurn) {
+        automaticRetryTurn = null;
+        patch((m) => ({ ...m, state: "stopped", content: answer || "Stopped." }));
+        if (voiceTurnActive()) setVoiceStatus("interrupted");
+      }
       if (automaticRetryTurn) {
-        window.setTimeout(() => {
+        retryCancelRef.current = () => {
+          patch((m) => ({ ...m, state: "stopped", content: answer || "Stopped." }));
+          if (voiceTurnActive()) setVoiceStatus("interrupted");
+          turn.onRealtimeResult?.(answer || null);
+          turn.onRealtimeResult = undefined;
+          const nextTurn = turnQueueRef.current.shift();
+          setQueuedCount(turnQueueRef.current.length);
+          if (nextTurn) {
+            void runTurn(nextTurn);
+          } else {
+            runningTurnRef.current = false;
+            setSending(false);
+            inputRef.current?.focus();
+          }
+        };
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          retryCancelRef.current = null;
           if (turnGeneration === turnGenerationRef.current) {
             void runTurn(automaticRetryTurn!, botKey, retryAttempt + 1, userKeyToPersist);
           }
@@ -1061,6 +1147,10 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           inputRef.current?.focus();
         }
       }
+    }
+    if (!automaticRetryTurn && turn.onRealtimeResult) {
+      turn.onRealtimeResult(answer || completedTurn?.assistantMessage?.content || null);
+      turn.onRealtimeResult = undefined;
     }
     return completedTurn;
   }
@@ -1119,17 +1209,15 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       location={shareLocation} locating={device.loading} toggleLocation={() => void toggleLocation()}
       alwaysLocation={device.alwaysShareLocation} toggleAlwaysLocation={() => void toggleAlwaysLocation()}
       speechLanguage={prefs.voiceLanguage} recognitionMode={prefs.recognitionMode} autoSendVoice={prefs.autoSendVoice}
-      localContinuousVoice={prefs.localContinuousVoice} bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null} voiceStatus={voiceStatus}
+      liveVoiceEnabled={liveVoiceEnabled} bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null}
       onVoiceStart={stopSpeaking} onVoiceComplete={completeVoiceInput} onVoiceState={setVoiceStatus}
-      onVoiceCallState={(active) => { voiceCallActiveRef.current = active; }}
+      onLiveVoiceDelegation={handleLiveVoiceDelegation}
       onToggleVoiceResponses={() => {
         const enabled = !prefs.autoSpeak;
         if (!enabled) stopSpeaking();
-        setPrefs(enabled
-          ? { autoSpeak: true }
-          : { autoSpeak: false, localContinuousVoice: false });
+        setPrefs({ autoSpeak: enabled });
       }}
-      sending={sending} preparingSend={preparingSend} queuedCount={queuedCount} onSend={requestSend} onStop={() => abortRef.current?.abort()} inputRef={inputRef}
+      sending={sending} preparingSend={preparingSend} queuedCount={queuedCount} onSend={requestSend} onStop={stopCurrentResponse} inputRef={inputRef}
       maxInputBytes={MAX_CONTENT_BYTES}
       onNewPlan={() => setPlanOpen(true)} onAudit={() => setAuditOpen(true)} onGenerateImage={() => navigate("/images")} onReadPage={() => navigate("/research")}
       onCaptureCamera={() => void captureCameraFrame()}
@@ -1207,9 +1295,9 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           <strong>{VOICE_STATUS_LABEL[voiceStatus]}</strong>
           {voiceStatus === "idle" && (
             <span className="muted">
-              {prefs.localContinuousVoice && prefs.autoSendVoice && prefs.autoSpeak && prefs.recognitionMode === "local"
-                ? "Use the voice-wave button for a call-style conversation; the mic button is for dictation."
-                : "Use the mic for dictation. Configure on-device voice chat in Settings for continuous spoken turns."}
+              {liveVoiceEnabled
+                ? "Use the voice-wave button for a real-time audio conversation; the mic button is for dictation."
+                : "Real-time voice is unavailable until OPENAI_LIVE_API_KEY is configured on the backend; the mic button remains available for dictation."}
             </span>
           )}
         </div>
