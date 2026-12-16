@@ -278,7 +278,13 @@ export default function NearbyPage() {
             </button>
           </div>
         </div>
-        {device.error && <Notice tone="error">{device.error}</Notice>}
+        {device.error && (
+          <Notice tone={device.coords ? "warn" : "error"}>
+            {device.coords
+              ? `Could not refresh the location. ${positionIsCurrent ? "The latest fix is still current." : "The displayed fix is stale."} ${device.error}`
+              : device.error}
+          </Notice>
+        )}
         <div className="nearby-location-grid">
           <div className="nearby-reading">
             {device.coords ? (
@@ -512,7 +518,7 @@ export default function NearbyPage() {
                   ? <>Your device's accuracy describes the coordinates, not confidence in the map label. Configured geocoders disagree on the approximate area; none confirms your exact locality:
                     <ul>{place.providerMatches.map((match) => <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>)}</ul>
                   </>
-                  : "No configured geocoder returned a street-level address for this coordinate. Device accuracy describes the coordinates, not confidence in this map label; the place name above is only an approximate mapped area."}
+                  : "No mapped street-level address was found for this point. Device accuracy describes how precisely the device estimated its position, not whether map data contains a street here. Use the coordinates or Plus Code to identify the point; the area label is not a street address."}
               </Notice>
             )}
             {weather && (

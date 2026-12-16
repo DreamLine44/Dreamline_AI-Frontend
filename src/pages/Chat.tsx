@@ -28,6 +28,7 @@ import { Camera, CameraResultType, CameraSource } from "@capacitor/camera";
 
 const MAX_FILES = 4, MAX_FILE = 4 * 1024 * 1024, MAX_TOTAL = 10 * 1024 * 1024, MAX_TEXT_FILE = 256 * 1024;
 const MAX_QUEUED_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_QUEUED_TURNS = 10;
 const MAX_CONTENT_BYTES = 32 * 1024;
 const CONSENT_KEY = "dreamline.fileConsent";
 const CAMERA_INSPECTION_QUESTION = /\b(?:what(?:'s|\s+is)?\s+(?:this|that)|identify\s+(?:this|that)|describe\s+(?:this|that)|read\s+(?:this|that)\s+(?:sign|label|text)|what\s+does\s+(?:this|that)\s+(?:sign|label)\s+say|que\s+es\s+esto|lee\s+(?:este|ese)\s+(?:cartel|letrero|texto))\b/i;
@@ -232,11 +233,17 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
   const abortRef = useRef<AbortController | null>(null);
   const lastTurn = useRef<Turn | null>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const sendLockRef = useRef(false);
   const turnQueueRef = useRef<Turn[]>([]);
   const runningTurnRef = useRef(false);
+  const turnGenerationRef = useRef(0);
   const conversationIdRef = useRef<string | undefined>(id);
   conversationIdRef.current = id;
+  const lastPersistedMessageIdRef = useRef<string | null>(null);
   const justCreated = useRef<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -381,7 +388,15 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   useEffect(() => {
     setThreadError(null);
     if (justCreated.current === id) { justCreated.current = null; return; }
+    turnGenerationRef.current += 1;
+    turnQueueRef.current = [];
+    setQueuedCount(0);
+    runningTurnRef.current = false;
+    sendLockRef.current = false;
+    setSending(false);
+    setPreparingSend(false);
     setStartedHere(false);
+    lastPersistedMessageIdRef.current = null;
     abortRef.current?.abort(); // leaving a thread mid-answer stops that answer
     setThreadConv(null);
     if (window.matchMedia("(pointer: fine)").matches) setTimeout(() => inputRef.current?.focus(), 0);
@@ -400,6 +415,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         }
         setThreadConv(d.conversation);
         setMessages(d.messages.map(toUi));
+        lastPersistedMessageIdRef.current = d.messages.at(-1)?.id ?? null;
         setOlderCursor(d.nextBefore);
         stick.current = true;
       })
@@ -487,7 +503,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
   function addFiles(list: FileList | File[] | null) {
     if (!list || !list.length) return;
-    const next = [...files];
+    const next = [...filesRef.current];
     for (const file of Array.from(list)) {
       const image = isImage(file);
       if (!image && !TEXT_EXT.has(fileExt(file.name))) { toast.error(`“${file.name}” is not supported. Use PNG, JPEG, WEBP or GIF images, or a text or source file. For a whole project, use “Audit a project”.`); continue; }
@@ -496,6 +512,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       if (next.reduce((n, f) => n + f.size, file.size) > MAX_TOTAL) { toast.error("Attachments must total 10 MiB or less."); continue; }
       if (!next.some((f) => f.name === file.name && f.size === file.size)) next.push(file);
     }
+    filesRef.current = next;
     setFiles(next);
     inputRef.current?.focus();
   }
@@ -670,17 +687,19 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   /* ------------------------------------ sending -------------------------------- */
   async function requestSend() {
     if (sendLockRef.current || pendingTurn) return;
-    const content = text.trim();
-    if (!content && !files.length) return;
-    if (CAMERA_INSPECTION_QUESTION.test(content) && !files.some(isImage)) {
+    const draftText = textRef.current;
+    const draftFiles = filesRef.current;
+    const content = draftText.trim();
+    if (!content && !draftFiles.length) return;
+    if (CAMERA_INSPECTION_QUESTION.test(content) && !draftFiles.some(isImage)) {
       toast.info("Capture a frame so I can inspect the scene or read the sign. Your message will remain here until you send it.");
       await captureCameraFrame();
       return;
     }
     if (new TextEncoder().encode(content).length > MAX_CONTENT_BYTES) { toast.error("That message is too long (32 KiB maximum)."); return; }
+    const draft = { text: draftText, files: draftFiles, research, researchMode, shareLocation, cameraVision };
     sendLockRef.current = true;
     setPreparingSend(true);
-    const draft = { text, files, research, researchMode, shareLocation, cameraVision };
     try {
       const locationQuestion = isLocationQuestion(content);
       const shouldShareLocation = shareLocation || device.alwaysShareLocation || locationQuestion;
@@ -701,7 +720,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       stopSpeaking();
       const turn: Turn = {
         content: content || "Please analyze the attached file(s).",
-        files,
+        files: draftFiles,
         conversationId: conversationIdRef.current ?? null,
         research: research || persistentResearchEnabled,
         ...(persistentResearchEnabled
@@ -709,12 +728,12 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           : research && researchMode !== "auto" ? { researchMode } : {}),
         coords: sharedCoordinates ? locationContextFor(sharedCoordinates) : null,
         motion: motionTelemetryFor(device, sharedCoordinates),
-        ...(cameraVision && files.includes(cameraVision.file)
+        ...(cameraVision && draftFiles.includes(cameraVision.file)
           ? { vision: { ocrText: cameraVision.ocrText, capturedAt: cameraVision.capturedAt } }
           : {}),
         responseLanguage: prefs.voiceLanguage
       };
-      if (files.length && !consentRemembered()) { setPendingTurn(turn); return; }
+      if (draftFiles.length && !consentRemembered()) { setPendingTurn(turn); return; }
       startTurn(turn, draft);
     } finally {
       sendLockRef.current = false;
@@ -736,21 +755,27 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         0
       );
       const newAttachmentBytes = turn.files.reduce((size, file) => size + file.size, 0);
-      if (turnQueueRef.current.length >= 10 || queuedAttachmentBytes + newAttachmentBytes > MAX_QUEUED_ATTACHMENT_BYTES) {
+      if (turnQueueRef.current.length >= MAX_QUEUED_TURNS || queuedAttachmentBytes + newAttachmentBytes > MAX_QUEUED_ATTACHMENT_BYTES) {
         toast.error("The message queue is full. Wait for a reply before sending more.");
-        return;
+        return false;
       }
     }
     setPendingTurn(null);
     if (draft) {
-      setText((current) => current === draft.text ? "" : current);
+      if (textRef.current === draft.text) {
+        textRef.current = "";
+        setText("");
+      }
+      filesRef.current = filesRef.current.filter((file) => !draft.files.includes(file));
       setFiles((current) => current.filter((file) => !draft.files.includes(file)));
       setResearch((current) => current === draft.research ? false : current);
       setResearchMode((current) => current === draft.researchMode ? "auto" : current);
       setShareLocation((current) => current === draft.shareLocation ? false : current);
       setCameraVision((current) => current === draft.cameraVision ? null : current);
     } else {
+      textRef.current = "";
       setText("");
+      filesRef.current = [];
       setFiles([]);
       setResearch(false);
       setResearchMode("auto");
@@ -761,10 +786,11 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     if (runningTurnRef.current) {
       turnQueueRef.current.push(turn);
       setQueuedCount(turnQueueRef.current.length);
-      return;
+    } else {
+      runningTurnRef.current = true;
+      void runTurn(turn);
     }
-    runningTurnRef.current = true;
-    void runTurn(turn);
+    return true;
   }
 
   async function toggleAlwaysLocation() {
@@ -785,6 +811,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
   async function runTurn(turn: Turn, retryKey?: string, retryAttempt = 0, retryUserKey?: string): Promise<TurnDone | null> {
     runningTurnRef.current = true;
+    const turnGeneration = turnGenerationRef.current;
+    const previousPersistedMessageId = lastPersistedMessageIdRef.current;
     stopSpeaking();
     const stamp = Date.now();
     const botKey = `a-${stamp}`;
@@ -825,13 +853,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         });
         conversationId = created.conversation.id;
         conversationIdRef.current = conversationId;
+        lastPersistedMessageIdRef.current = null;
         turn.conversationId = conversationId;
-        turnQueueRef.current = turnQueueRef.current.map((queued) => {
-          if (queued.conversationId === null || queued.conversationId === undefined) {
-            return { ...queued, conversationId };
-          }
-          return queued;
-        });
         if (lifeMode) {
           try { localStorage.setItem(lifeConversationKey, conversationId); }
           catch { /* the current Life Guide thread still works for this visit */ }
@@ -844,8 +867,25 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
       let retryMessageId: string | undefined;
       if (retryKey) {
-        const detail = await api<{ messages: Message[] }>(`/conversations/${conversationId}?limit=100`);
+        const detail = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${conversationId}?limit=100`);
         const lastMessage = detail.messages.at(-1);
+        const previousMessage = detail.messages.at(-2);
+        if (
+          lastMessage?.role === "assistant" &&
+          lastMessage.id !== previousPersistedMessageId &&
+          previousMessage?.role === "user" &&
+          previousMessage.content === shown
+        ) {
+          setMessages((prev) => prev.map((message) => {
+            if (message.key === userKeyToPersist) return { ...message, key: previousMessage.id };
+            if (message.key === botKey) return { ...message, key: lastMessage.id, content: lastMessage.content, state: undefined };
+            return message;
+          }));
+          lastPersistedMessageIdRef.current = lastMessage.id;
+          setThreadConv(detail.conversation);
+          chats.touch(detail.conversation);
+          return null;
+        }
         if (lastMessage?.role === "user" && lastMessage.content === shown) retryMessageId = lastMessage.id;
       }
 
@@ -889,14 +929,15 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         } else if (event.type === "tool_call") {
           if (voiceTurnActive()) setVoiceStatus("using_tool");
         } else if (event.type === "done") {
-          completedTurn = event.response as TurnDone;
-          const done = completedTurn;
+          const done = event.response as TurnDone;
+          completedTurn = done;
           if (!answer && done.result?.text) answer = done.result.text;
           const visibleAnswer = done.result?.transient ? answer : done.assistantMessage?.content ?? answer;
           if (done.userMessage?.id) {
             setMessages((prev) => prev.map((m) => m.key === userKeyToPersist ? { ...m, key: done.userMessage.id } : m));
           }
           patch((m) => ({ ...m, key: done.assistantMessage?.id ?? m.key, content: visibleAnswer, state: undefined, meta: done.result }));
+          if (done.assistantMessage?.id) lastPersistedMessageIdRef.current = done.assistantMessage.id;
           if (prefs.autoSpeak && (!turn.voiceCall || voiceCallActiveRef.current)) {
             speakReply(visibleAnswer, done.assistantMessage?.id ?? botKey);
           }
@@ -909,11 +950,33 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         }
       }
       if (!completedTurn) {
-        throw new ApiError(
-          answer ? "The response stream ended early. Try again to get a complete reply." : "The response ended before the assistant replied. Retrying once…",
-          502,
-          "INCOMPLETE_STREAM"
-        );
+        const detail = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${conversationId}?limit=2`);
+        const last = detail.messages.at(-1);
+        const previous = detail.messages.at(-2);
+        if (
+          last?.role === "assistant" &&
+          last.id !== previousPersistedMessageId &&
+          previous?.role === "user" &&
+          previous.content === shown
+        ) {
+          setMessages((prev) => prev.map((message) => {
+            if (message.key === userKeyToPersist) return { ...message, key: previous.id };
+            if (message.key === botKey) return { ...message, key: last.id, content: last.content, state: undefined };
+            return message;
+          }));
+          lastPersistedMessageIdRef.current = last.id;
+          setThreadConv(detail.conversation);
+          chats.touch(detail.conversation);
+        } else if (retryAttempt === 0 && last?.role === "user" && last.content === shown) {
+          automaticRetryTurn = turn;
+          patch((m) => ({ ...m, state: "streaming", content: "The connection ended before the reply arrived. Retrying once…" }));
+        } else {
+          throw new ApiError(
+            answer ? "The response stream ended early. Try again to get a complete reply." : "The response ended before the assistant replied.",
+            502,
+            "INCOMPLETE_STREAM"
+          );
+        }
       }
     } catch (e) {
       if ((e as Error).name === "AbortError") {
@@ -959,20 +1022,12 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           !answer &&
           Boolean(turn.conversationId) &&
           e instanceof ApiError &&
-          e.code === "NO_SUITABLE_MODEL" &&
-          /temporarily unavailable|try again shortly/i.test(message)
+          (e.code === "NETWORK_ERROR" ||
+            (e.status >= 500 && e.code !== "NO_SUITABLE_MODEL") ||
+            (e.code === "NO_SUITABLE_MODEL" && /temporarily unavailable|try again shortly/i.test(message)))
         ) {
           automaticRetryTurn = turn;
-          automaticRetryDelayMs = 2000;
-        } else if (
-          retryAttempt === 0 &&
-          !answer &&
-          Boolean(turn.conversationId) &&
-          e instanceof ApiError &&
-          (e.status >= 500 || e.code === "NETWORK_ERROR") &&
-          e.code !== "NO_SUITABLE_MODEL"
-        ) {
-          automaticRetryTurn = turn;
+          automaticRetryDelayMs = e.code === "NO_SUITABLE_MODEL" ? 2000 : 500;
         }
 
         if (automaticRetryTurn) {
@@ -988,9 +1043,12 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       }
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
+      if (turnGeneration !== turnGenerationRef.current) return null;
       if (automaticRetryTurn) {
         window.setTimeout(() => {
-          void runTurn(automaticRetryTurn!, botKey, retryAttempt + 1, userKeyToPersist);
+          if (turnGeneration === turnGenerationRef.current) {
+            void runTurn(automaticRetryTurn!, botKey, retryAttempt + 1, userKeyToPersist);
+          }
         }, automaticRetryDelayMs);
       } else {
         const nextTurn = turnQueueRef.current.shift();
@@ -1051,7 +1109,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
   const composer = (
     <Composer
-      text={text} setText={setText} files={files} onAddFiles={addFiles} onRemoveFile={(f) => {
+      text={text} setText={(value) => { textRef.current = value; setText(value); }} files={files} onAddFiles={addFiles} onRemoveFile={(f) => {
+        filesRef.current = filesRef.current.filter((item) => item !== f);
         setFiles((current) => current.filter((item) => item !== f));
         setCameraVision((current) => current?.file === f ? null : current);
       }}
@@ -1105,12 +1164,11 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         </div>
       </div>
       {lifeMode && (
-        <Notice>
-          <strong>Your private Life Guide.</strong> Talk naturally about your life, faith, skills, experiences, values, and plans.
-          Messages you write here are automatically saved to My Life and used to personalize future guidance.
-          Avoid passwords, payment details, and secret keys. Relevant saved details are sent to the configured AI provider when you chat.
+        <details className="life-guide-notice">
+          <summary><strong>Private Life Guide</strong><span> · Messages saved automatically</span></summary>
+          <p>Talk naturally about your life, faith, skills, experiences, values, and plans. These messages are saved to My Life and used to personalize future guidance. Avoid passwords, payment details, and secret keys. Relevant saved details are sent to the configured AI provider when you chat.</p>
           <Link className="link" to="/life/memories">Manage saved memories</Link>
-        </Notice>
+        </details>
       )}
       {headMenu && active && (
         <Menu anchor={headMenu} onClose={() => setHeadMenu(null)} align="end">

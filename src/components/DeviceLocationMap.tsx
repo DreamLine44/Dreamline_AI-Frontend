@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Maximize2, Minimize2, X } from "lucide-react";
 import L, { type Circle, type CircleMarker, type Map as LeafletMap, type Marker, type TileLayer } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Coordinates, Place } from "../lib/types";
@@ -202,16 +202,40 @@ export default function DeviceLocationMap({
   }, []);
 
   async function toggleFullscreen() {
-    try {
+    if (isFullscreen) {
       if (document.fullscreenElement) {
-        await document.exitFullscreen();
+        try {
+          await document.exitFullscreen();
+        } catch {
+          setIsFullscreen(false);
+        }
       } else {
-        await mapWrapRef.current?.requestFullscreen();
+        setIsFullscreen(false);
       }
-    } catch {
-      // Fullscreen unavailable (e.g. embedded webview); the map still works inline.
+      return;
     }
+
+    const mapWrap = mapWrapRef.current;
+    if (!mapWrap) return;
+    if (mapWrap.requestFullscreen) {
+      try {
+        await mapWrap.requestFullscreen();
+        setIsFullscreen(true);
+        return;
+      } catch {
+        // Embedded browsers can reject the Fullscreen API; use the CSS fallback.
+      }
+    }
+    setIsFullscreen(true);
   }
+
+  useEffect(() => {
+    const mapWrap = mapWrapRef.current;
+    if (!mapWrap || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => requestAnimationFrame(() => mapRef.current?.invalidateSize()));
+    observer.observe(mapWrap);
+    return () => observer.disconnect();
+  }, []);
 
   function centerOnDevice() {
     setFollowing(true);
@@ -262,8 +286,13 @@ export default function DeviceLocationMap({
           </button>
         </div>
       </div>
-      <div ref={mapWrapRef} className="device-map-wrap">
+      <div ref={mapWrapRef} className={`device-map-wrap${isFullscreen && document.fullscreenElement !== mapWrapRef.current ? " css-fullscreen" : ""}`}>
         <div ref={containerRef} className="device-location-map" role="application" aria-label="Map showing your device location and mapped nearby places" />
+        {isFullscreen && (
+          <button type="button" className="device-map-exit-fullscreen" onClick={() => void toggleFullscreen()} aria-label="Exit full screen map" title="Exit full screen">
+            <X size={20} />
+          </button>
+        )}
       </div>
       {tileError && <p className="small muted" role="status">Some map tiles could not load. Check your connection or switch map style.</p>}
       <div className="nearby-map-legend">
