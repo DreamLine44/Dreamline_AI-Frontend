@@ -21,6 +21,19 @@ const MAX_WEB_AREA_SEARCH_ACCURACY_METERS = 5000;
 const MAX_PRECISE_GEOCODE_ACCURACY_METERS = 500;
 const CLEAR_RESULTS_AFTER_MOVEMENT_METERS = 100;
 const CLOSE_PLACES_RADIUS_METERS = 1000;
+const GEOCODE_PROVIDER_ORDER: Record<string, number> = {
+  locationiq: 0,
+  geoapify: 1,
+  openstreetmap: 2,
+  tomtom: 3
+};
+
+function orderedGeocodeProviderMatches(matches: NonNullable<Geocode["providerMatches"]>) {
+  return [...matches].sort((first, second) =>
+    (GEOCODE_PROVIDER_ORDER[first.provider] ?? Number.MAX_SAFE_INTEGER)
+      - (GEOCODE_PROVIDER_ORDER[second.provider] ?? Number.MAX_SAFE_INTEGER)
+  );
+}
 
 function providerLabel(provider: string) {
   return ({
@@ -229,7 +242,7 @@ export default function NearbyPage() {
     void run<Geocode>(
       "place",
       "/location/reverse-geocode",
-      { ...pos, precise: preciseLookup },
+      { ...pos, precise: preciseLookup, forceRefresh: true },
       setPlace,
       geocodeAccuracyLimit,
       (result) => {
@@ -267,7 +280,7 @@ export default function NearbyPage() {
     try {
       const currentAddress = await api<Geocode>("/location/reverse-geocode", {
         method: "POST",
-        body: { latitude: location.latitude, longitude: location.longitude, precise: false },
+        body: { latitude: location.latitude, longitude: location.longitude, precise: false, forceRefresh: true },
         signal: controller.signal
       });
       if (requestGeneration !== nearbyRequestGeneration.current) return;
@@ -292,7 +305,7 @@ export default function NearbyPage() {
       const year = new Date().getUTCFullYear();
       const result = await api<PlaceResearchResult>("/research/places", {
         method: "POST",
-        body: { query: `${categoryQuery} near ${area}, current listings ${year}`.slice(0, 500) },
+        body: { query: `${categoryQuery} near ${area}, current listings ${year}`.slice(0, 500), readPages: true },
         signal: controller.signal
       });
       if (requestGeneration === nearbyRequestGeneration.current) setLiveNearbyResearch(result);
@@ -431,11 +444,13 @@ export default function NearbyPage() {
         <div className="nearby-section-heading">
           <div>
             <h2><MapPin size={18} /> Your location</h2>
-            <p className="small muted">Address and place searches request a fresh fix. Weather uses your latest current fix.</p>
+            <p className="small muted">Address and place searches request a fresh fix. Weather uses the latest current fix or map pin you selected.</p>
           </div>
           <div className="nearby-location-heading-actions">
-            <span className={`status-pill ${!positionIsCurrent && device.coords ? "not_ready" : positionIsCurrent && locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "approximate" : positionIsCurrent ? "ready" : ""}`} role="status">
-              {positionIsCurrent
+            <span className={`status-pill ${device.coords?.userConfirmed ? "approximate" : !positionIsCurrent && device.coords ? "not_ready" : positionIsCurrent && locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "approximate" : positionIsCurrent ? "ready" : ""}`} role="status">
+              {device.coords?.userConfirmed
+                ? "User-set map pin"
+                : positionIsCurrent
                 ? locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? `Approximate · ±${formatDistance(Math.round(locationAccuracyMeters))}` : `Current · ±${formatDistance(Math.round(locationAccuracyMeters))}`
                 : device.coords ? "Last fix · stale" : "Not shared"}
             </span>
@@ -456,7 +471,9 @@ export default function NearbyPage() {
             {device.coords ? (
               <>
                 <p className="nearby-reading-label">
-                  {positionIsCurrent
+                  {device.coords.userConfirmed
+                    ? "User-set map location"
+                    : positionIsCurrent
                     ? locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS ? "Approximate device location" : "Current device location"
                     : "Last known location"}
                 </p>
@@ -464,11 +481,13 @@ export default function NearbyPage() {
                   {device.coords.latitude.toFixed(6)}, {device.coords.longitude.toFixed(6)}
                 </strong>
                 <dl className="nearby-facts">
-                  <div><dt>Accuracy</dt><dd>±{formatDistance(Math.round(locationAccuracyMeters))}</dd></div>
-                  <div><dt>Updated</dt><dd>{new Date(device.coords.timestamp).toLocaleString()}</dd></div>
-                  {positionIsCurrent && device.coords.speed !== undefined && <div><dt>Reported speed</dt><dd>{(device.coords.speed * 3.6).toFixed(1)} km/h</dd></div>}
-                  {positionIsCurrent && device.coords.heading !== undefined && <div><dt>Direction of travel</dt><dd>{Math.round(device.coords.heading)}°</dd></div>}
-                  {device.coords.altitude !== undefined && <div><dt>Altitude</dt><dd>{Math.round(device.coords.altitude)} m</dd></div>}
+                  {device.coords.userConfirmed
+                    ? <div><dt>Source</dt><dd>Map pin selected by you</dd></div>
+                    : <div><dt>Device-reported accuracy</dt><dd>±{formatDistance(Math.round(locationAccuracyMeters))}</dd></div>}
+                  <div><dt>{device.coords.userConfirmed ? "Selected" : "Updated"}</dt><dd>{new Date(device.coords.timestamp).toLocaleString()}</dd></div>
+                  {!device.coords.userConfirmed && positionIsCurrent && device.coords.speed !== undefined && <div><dt>Reported speed</dt><dd>{(device.coords.speed * 3.6).toFixed(1)} km/h</dd></div>}
+                  {!device.coords.userConfirmed && positionIsCurrent && device.coords.heading !== undefined && <div><dt>Direction of travel</dt><dd>{Math.round(device.coords.heading)}°</dd></div>}
+                  {!device.coords.userConfirmed && device.coords.altitude !== undefined && <div><dt>Altitude</dt><dd>{Math.round(device.coords.altitude)} m</dd></div>}
                 </dl>
                 <div className="nearby-action-row">
                   <button className="btn primary" onClick={() => void device.request({ forceFresh: true })} disabled={device.loading || device.permission === "denied"}>
@@ -681,19 +700,22 @@ export default function NearbyPage() {
             <details className="nearby-details">
               <summary>What gets shared and lookup limits</summary>
               <p className="small muted">Area lookup rounds coordinates to about a 100 m grid; precise lookup shares exact coordinates and requires accuracy within 500 m. Nearby distance search requires accuracy within 100 m. Map coverage can be incomplete.</p>
+              <p className="small muted">Each lookup bypasses the app's cached answer. Precise lookup compares configured geocoders and prioritizes agreement among LocationIQ, Geoapify, and OpenStreetMap. TomTom stays last in the comparison and cannot override conflicting results. Provider data may still be outdated; provider quotas or fees may apply.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span>{place.plusCode && <><br /><span className="small">Plus Code: <strong>{place.plusCode}</strong></span></>}<br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
-            {place && preciseLookup && (
+            {place && (
               place.ignoredProviders?.length || (place.providerMatches && place.providerMatches.length > 1)
             ) && (
               <details className="nearby-details">
                 <summary>
                   {place.ignoredProviders?.length
-                    ? `Conflicting map result excluded: ${place.ignoredProviders.map(providerLabel).join(", ")}`
+                    ? `Compare sources (conflicting results are shown but not selected: ${place.ignoredProviders.map(providerLabel).join(", ")})`
                     : "Compare map sources"}
                 </summary>
-                <ul>{place.providerMatches?.map((match) => (
-                  <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>
+                <ul>{place.providerMatches && orderedGeocodeProviderMatches(place.providerMatches).map((match) => (
+                  <li key={`${match.provider}-${match.label}`}>
+                    {providerLabel(match.provider)}{place.ignoredProviders?.includes(match.provider) ? " (not used for the main result)" : ""}: {match.label}
+                  </li>
                 ))}</ul>
               </details>
             )}

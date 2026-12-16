@@ -723,10 +723,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   const recordPosition = useCallback((
     position: GeolocationPosition,
     saveHistory: boolean,
-    source: LocationHistoryEntry["source"] = "browser_geolocation"
+    source: LocationHistoryEntry["source"] = "browser_geolocation",
+    replaceConfirmedLocation = false
   ): LocationFix | null => {
     const current = latestRef.current;
-    if (current?.userConfirmed && isLocationFresh(current.timestamp)) {
+    if (!replaceConfirmedLocation && current?.userConfirmed && isLocationFresh(current.timestamp)) {
       return current;
     }
     const point = position.coords;
@@ -754,7 +755,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     let movementSource: LocationMovementSource = "unknown";
     let segmentDistance: number | undefined;
     let deltaMovement: MovementState | null = null;
-    const previous = latestRef.current;
+    const previous = latestRef.current?.userConfirmed ? null : latestRef.current;
     if (previous && fresh && positionFix.accuracy <= 100 && previous.accuracy <= 100) {
       const elapsedMs = Date.parse(positionFix.timestamp) - Date.parse(previous.timestamp);
       if (elapsedMs > 0 && elapsedMs <= MAX_MOVEMENT_GAP_MS) {
@@ -853,7 +854,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
             },
             timestamp: position.timestamp
           } as GeolocationPosition;
-          const next = recordPosition(browserPosition, false);
+          const next = recordPosition(browserPosition, false, undefined, options?.forceFresh === true);
           setLoading(false);
           resolve(next);
         })
@@ -890,7 +891,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (position) {
-        const next = recordPosition(position, false);
+        const next = recordPosition(position, false, undefined, options?.forceFresh === true);
         setLoading(false);
         resolve(next);
       } else {
@@ -984,11 +985,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
         } as GeolocationPosition);
         const onBackgroundPosition = (position: BackgroundLocation) => {
           if (!isCurrentGeneration()) return;
-          recordPosition(asGeolocationPosition(position, position.time ?? Date.now()), true, "native_background_geolocation");
+          recordPosition(asGeolocationPosition(position, position.time ?? Date.now()), true, "native_background_geolocation", true);
         };
         const onForegroundPosition = (position: NativePosition) => {
           if (!isCurrentGeneration()) return;
-          recordPosition(asGeolocationPosition(position.coords, position.timestamp), true, "native_geolocation");
+          recordPosition(asGeolocationPosition(position.coords, position.timestamp), true, "native_geolocation", true);
         };
         const startForegroundFallback = async (reason: string) => {
           if (foregroundFallbackStarted || !isCurrentGeneration()) return;
@@ -1108,7 +1109,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     setTrackingNotice(null);
     try {
       watchId.current = navigator.geolocation.watchPosition(
-        (position) => { recordPosition(position, true); },
+        (position) => { recordPosition(position, true, undefined, true); },
         (err) => {
           setError(MESSAGES[err.code] ?? "Location tracking could not update your position.");
           if (err.code === 1) {

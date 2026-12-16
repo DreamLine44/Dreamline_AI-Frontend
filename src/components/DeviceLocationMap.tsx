@@ -95,9 +95,9 @@ export default function DeviceLocationMap({
       radius: Math.max(1, location.accuracy),
       color: "#2563eb",
       weight: 2,
-      opacity: 0.9,
+      opacity: location.userConfirmed ? 0 : 0.9,
       fillColor: "#3b82f6",
-      fillOpacity: 0.18
+      fillOpacity: location.userConfirmed ? 0 : 0.18
     }).addTo(map);
     deviceMarkerRef.current = L.marker([location.latitude, location.longitude], {
       icon: L.divIcon({
@@ -108,9 +108,9 @@ export default function DeviceLocationMap({
       }),
       draggable: true,
       keyboard: true,
-      title: "Drag to confirm your location"
+      title: "Drag to select a location"
     })
-      .bindTooltip("Drag to confirm your location", { permanent: true, direction: "top", offset: [0, -12] })
+      .bindTooltip("Drag to select a location", { permanent: true, direction: "top", offset: [0, -12] })
       .on("dragstart", () => {
         setFollowing(false);
         setDragging(true);
@@ -172,7 +172,10 @@ export default function DeviceLocationMap({
     if (draggingRef.current) return;
     const map = mapRef.current;
     const center = L.latLng(location.latitude, location.longitude);
-    accuracyCircleRef.current?.setLatLng(center).setRadius(Math.max(1, location.accuracy));
+    accuracyCircleRef.current?.setLatLng(center).setRadius(Math.max(1, location.accuracy)).setStyle({
+      opacity: location.userConfirmed ? 0 : 0.9,
+      fillOpacity: location.userConfirmed ? 0 : 0.18
+    });
     deviceMarkerRef.current?.setLatLng(center);
     if (following && map) map.panTo(center, { animate: false });
   }, [following, location.accuracy, location.latitude, location.longitude]);
@@ -276,7 +279,7 @@ export default function DeviceLocationMap({
           <button type="button" aria-pressed={basemap === "streets"} onClick={() => setBasemap("streets")}>Streets</button>
         </div>
         <div className="row wrap">
-          <button type="button" className="btn sm" onClick={centerOnDevice}>Center on me</button>
+          <button type="button" className="btn sm" onClick={centerOnDevice}>{location.userConfirmed ? "Center on selected pin" : "Center on me"}</button>
           {mappablePlaceCount > 0 && <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>}
           <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "Updating…" : "Refresh location"}
@@ -296,13 +299,13 @@ export default function DeviceLocationMap({
       </div>
       {tileError && <p className="small muted" role="status">Some map tiles could not load. Check your connection or switch map style.</p>}
       <div className="nearby-map-legend">
-        <span><i className="map-legend-device" />Device estimate</span>
-        <span><i className="map-legend-accuracy" />Reported accuracy area · ±{formatDistance(Math.round(location.accuracy))}</span>
+        <span><i className="map-legend-device" />{location.userConfirmed ? "User-set map pin" : "Device estimate"}</span>
+        {!location.userConfirmed && <span><i className="map-legend-accuracy" />Reported accuracy area · ±{formatDistance(Math.round(location.accuracy))}</span>}
         {mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
       </div>
       {dragging && (
         <div className="drag-instruction" role="status">
-          <strong>Drag the blue dot to confirm your exact location</strong>
+          <strong>Drag the blue dot to select a map location</strong>
           <br />
           <em>The accuracy circle shows your device's current position estimate</em>
         </div>
