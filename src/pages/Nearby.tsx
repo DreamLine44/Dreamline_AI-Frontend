@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { Activity, CloudSun, Compass, ExternalLink, LocateFixed, Map as MapIcon, MapPin, Navigation, Pause, Play, RefreshCw, Square, Store, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { formatDistance } from "../lib/format";
-import type { Forecast, Geocode, Nearby, Weather } from "../lib/types";
+import type { Forecast, Geocode, Nearby, PlaceResearchResult, ResearchStatus, Weather } from "../lib/types";
 import { isLocationFresh, useDeviceLocation } from "../context/LocationContext";
 import { isNativeApp, openNativeLocationSettings } from "../lib/nativeLocation";
 import { useToast } from "../context/ToastContext";
@@ -58,6 +58,10 @@ export default function NearbyPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [busy, setBusy] = useState<string | null>(null);
   const [place, setPlace] = useState<Geocode | null>(null);
+  const [placeResearchEnabled, setPlaceResearchEnabled] = useState(false);
+  const [researchAreaOnline, setResearchAreaOnline] = useState(false);
+  const [areaResearchBusy, setAreaResearchBusy] = useState(false);
+  const [areaResearchResult, setAreaResearchResult] = useState<PlaceResearchResult | null>(null);
   const [weather, setWeather] = useState<Weather | null>(null);
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [nearby, setNearby] = useState<Nearby | null>(null);
@@ -67,6 +71,7 @@ export default function NearbyPage() {
   const [mapLoading, setMapLoading] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
   const nearbyRequestGeneration = useRef(0);
+  const areaResearchGeneration = useRef(0);
   const mapRequestGeneration = useRef(0);
   const mapRouteHandled = useRef(false);
   const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
@@ -76,6 +81,10 @@ export default function NearbyPage() {
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
   const locationAccuracyMeters = device.coords?.accuracy ?? Infinity;
   const geocodeAccuracyLimit = preciseLookup ? MAX_PRECISE_GEOCODE_ACCURACY_METERS : 5000;
+  const geocoderLabelsDiffer = Boolean(
+    place?.providerMatches &&
+    new Set(place.providerMatches.map((match) => match.label.toLocaleLowerCase())).size > 1
+  );
   const nativeApp = isNativeApp();
   const wakeLockSupported = !nativeApp && typeof navigator !== "undefined" && "wakeLock" in navigator;
   const browserLocationHelp = /iPhone|iPad|iPod/i.test(navigator.userAgent)
@@ -105,7 +114,22 @@ export default function NearbyPage() {
     return () => { active = false; };
   }, []);
 
-  async function run<T>(name: string, path: string, body: object, set: (v: T) => void, maximumAccuracyMeters?: number) {
+  useEffect(() => {
+    let active = true;
+    api<ResearchStatus>("/research/status")
+      .then((status) => { if (active) setPlaceResearchEnabled(status.enabled); })
+      .catch(() => { if (active) setPlaceResearchEnabled(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function run<T>(
+    name: string,
+    path: string,
+    body: object,
+    set: (v: T) => void,
+    maximumAccuracyMeters?: number,
+    onSuccess?: (value: T) => void
+  ) {
     const needsFreshFix = name === "place" || name === "nearby";
     const requestGeneration = name === "nearby" ? ++nearbyRequestGeneration.current : null;
     setBusy(name);
@@ -142,6 +166,7 @@ export default function NearbyPage() {
         setNearby(null);
       }
       set(result);
+      onSuccess?.(result);
       setLookupCoordinates({ latitude: location.latitude, longitude: location.longitude, accuracy: location.accuracy });
     }
     catch (e) {
@@ -155,12 +180,47 @@ export default function NearbyPage() {
       }
     }
   }
+  function findAddress() {
+    areaResearchGeneration.current++;
+    setAreaResearchResult(null);
+    setAreaResearchBusy(false);
+    void run<Geocode>(
+      "place",
+      "/location/reverse-geocode",
+      { ...pos, precise: preciseLookup },
+      setPlace,
+      geocodeAccuracyLimit,
+      (result) => {
+        if (!preciseLookup || !researchAreaOnline || result.precision === "address") return;
+        const generation = ++areaResearchGeneration.current;
+        setAreaResearchBusy(true);
+        void api<PlaceResearchResult>("/research/places", {
+          method: "POST",
+          body: { query: `named streets and landmarks near ${result.label}`.slice(0, 500) }
+        })
+          .then((research) => {
+            if (generation === areaResearchGeneration.current) setAreaResearchResult(research);
+          })
+          .catch((error) => {
+            if (generation === areaResearchGeneration.current) {
+              toast.error(error instanceof ApiError ? error.message : "Could not research this named area.");
+            }
+          })
+          .finally(() => {
+            if (generation === areaResearchGeneration.current) setAreaResearchBusy(false);
+          });
+      }
+    );
+  }
   useEffect(() => {
     if (!lookupCoordinates || !device.coords) return;
     if (!movedBeyondReliableThreshold(lookupCoordinates, device.coords)) return;
     nearbyRequestGeneration.current++;
     setBusy(null);
     setPlace(null);
+    areaResearchGeneration.current++;
+    setAreaResearchResult(null);
+    setAreaResearchBusy(false);
     setWeather(null);
     setForecast(null);
     setNearby(null);
@@ -501,25 +561,51 @@ export default function NearbyPage() {
             <div className="row wrap">
               <button className="btn" disabled={!!busy} onClick={() => void run<Weather>("weather", "/location/weather", pos, setWeather)}>{busy === "weather" ? <Spinner label="Loading weather" /> : "Current weather"}</button>
               <button className="btn" disabled={!!busy} onClick={() => void run<Forecast>("forecast", "/location/forecast", pos, setForecast)}>{busy === "forecast" ? <Spinner label="Loading forecast" /> : "24-hour forecast"}</button>
-              <button className="btn primary" disabled={!!busy} title={`A fresh device fix is requested; this lookup requires accuracy within ${formatDistance(geocodeAccuracyLimit)}.`} onClick={() => void run<Geocode>("place", "/location/reverse-geocode", { ...pos, precise: preciseLookup }, setPlace, geocodeAccuracyLimit)}>{busy === "place" ? <Spinner label="Finding address" /> : preciseLookup ? "Find address" : "Name this area"}</button>
+              <button className="btn primary" disabled={!!busy} title={`A fresh device fix is requested; this lookup requires accuracy within ${formatDistance(geocodeAccuracyLimit)}.`} onClick={findAddress}>{busy === "place" ? <Spinner label="Finding address" /> : preciseLookup ? "Find address" : "Name this area"}</button>
             </div>
             <label className="check">
               <input type="checkbox" checked={preciseLookup} onChange={(event) => setPreciseLookup(event.target.checked)} />
-              <span>Use precise address lookup (sends full coordinates to configured geocoding providers, then the rate-limited OpenStreetMap fallback if needed)</span>
+              <span>Use precise address lookup (sends full coordinates to all configured geocoders for comparison)</span>
             </label>
+            {preciseLookup && <label className="check">
+              <input type="checkbox" checked={researchAreaOnline} disabled={!placeResearchEnabled} onChange={(event) => setResearchAreaOnline(event.target.checked)} />
+              <span>When no street is mapped, search configured web sources for this named area. Only the area label is sent—not your coordinates—and web mentions are not verified addresses.</span>
+            </label>}
+            {preciseLookup && !placeResearchEnabled && <p className="small muted">Area web research is unavailable until a web-search provider is configured.</p>}
             <details className="nearby-details">
               <summary>What gets shared and lookup limits</summary>
-              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 500 m, sends full coordinates to configured location providers as needed, and may still return only an approximate place. Nearby search remains limited to fixes accurate to 100 m or better. The public OpenStreetMap fallback is paced to one request per second and may be unavailable or rate-limited.</p>
+              <p className="small muted">Area lookup sends coordinates rounded to three decimal places (about a 100 m grid) and requires device accuracy within 5 km. Precise address lookup requires accuracy within 500 m and queries all configured reverse-geocoding providers, including the public OpenStreetMap fallback when enabled; provider quotas may apply, and a street still may not be mapped. Optional web research sends only the returned area label to configured web-search providers. Nearby search remains limited to fixes accurate to 100 m or better. Public OpenStreetMap reverse geocoding is paced to one request per second and may be unavailable or rate-limited.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span>{place.plusCode && <><br /><span className="small">Plus Code: <strong>{place.plusCode}</strong></span></>}<br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
-            {place && preciseLookup && place.precision !== "address" && (
+            {place && preciseLookup && place.providerMatches && place.providerMatches.length > 1 && (
               <Notice tone="warn">
-                {place.providerMatches && place.providerMatches.length > 1
-                  ? <>Your device's accuracy describes the coordinates, not confidence in the map label. Configured geocoders disagree on the approximate area; none confirms your exact locality:
-                    <ul>{place.providerMatches.map((match) => <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>)}</ul>
-                  </>
-                  : "No mapped street-level address was found for this point. Device accuracy describes how precisely the device estimated its position, not whether map data contains a street here. Use the coordinates or Plus Code to identify the point; the area label is not a street address."}
+                {place.precision === "address"
+                  ? geocoderLabelsDiffer
+                    ? "Configured geocoders returned different street-level candidates. Treat the selected result as unconfirmed and compare the sources:"
+                    : "Multiple configured geocoders returned a street-level result. This is stronger map evidence, but it does not prove your exact position or building:"
+                  : "These are area-level findings, not street-address confirmations. Configured geocoders returned:"}
+                <ul>{place.providerMatches.map((match) => <li key={`${match.provider}-${match.label}`}>{providerLabel(match.provider)}: {match.label}</li>)}</ul>
               </Notice>
+            )}
+            {place && preciseLookup && place.precision !== "address" && !place.providerMatches?.length && (
+              <Notice tone="warn">No mapped street-level address was found for this point. Device accuracy describes how precisely the device estimated its position, not whether map data contains a street here. Use the coordinates or Plus Code to identify the point; the area label is not a street address.</Notice>
+            )}
+            {areaResearchBusy && <div role="status"><Spinner label="Researching the named area" /></div>}
+            {areaResearchResult && (
+              <section className="result stack" aria-label="Web research for this area">
+                <strong>Web research for {areaResearchResult.query}</strong>
+                <p className="small muted">These provider snippets may help identify local names, but they are not map-verified and do not establish an exact street address or your precise position.</p>
+                {areaResearchResult.partial && <Notice tone="warn">Some web sources were unavailable; the findings may be incomplete.</Notice>}
+                {!areaResearchResult.sources.length
+                  ? <p className="small muted">No usable web mentions were returned for this area.</p>
+                  : <ul className="places">{areaResearchResult.sources.map((source) => (
+                    <li key={`${source.provider}:${source.url}`}>
+                      <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
+                      <span className="small muted">{source.provider}{source.publishedAt ? ` · Provider date: ${new Date(source.publishedAt).toLocaleDateString()}` : ""}</span>
+                      <p className="small">{source.content}</p>
+                    </li>
+                  ))}</ul>}
+              </section>
             )}
             {weather && (
               <div className="result weather">

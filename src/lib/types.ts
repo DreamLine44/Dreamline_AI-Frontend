@@ -122,6 +122,7 @@ export interface Geocode {
   locality?: string;
   administrativeArea?: string;
   street?: string;
+  houseNumber?: string;
   neighbourhood?: string;
   region?: string;
   country?: string;
