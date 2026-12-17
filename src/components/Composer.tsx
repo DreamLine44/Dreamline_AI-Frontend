@@ -381,7 +381,7 @@ export default function Composer(p: ComposerProps) {
               aria-label="Start voice chat"
               title={p.text.trim() || p.files.length > 0
                 ? "Send or clear the current draft before starting voice chat."
-                : "Start a real-time voice conversation using the self-hosted speech service."}>
+                : "Start a real-time voice conversation."}>
               <AudioLines size={19} />
           </button>
           {p.onToggleVoiceResponses && (

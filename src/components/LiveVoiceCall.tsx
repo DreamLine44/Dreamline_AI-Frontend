@@ -231,7 +231,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       };
     } catch (connectError) {
       if (!stoppedRef.current) {
-        setError(connectError instanceof Error ? connectError.message : "Could not connect to the self-hosted voice service.");
+        setError("Could not start voice chat. Please try again.");
         setStatus("unavailable");
         cleanupMedia();
       }
@@ -646,7 +646,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         <h2 className="voice-call-status" aria-live="polite">{muted ? "Microphone muted" : STATUS_TEXT[status]}</h2>
         <p className="voice-call-hint">
           {status === "connecting"
-            ? "Connecting to your self-hosted speech service."
+            ? "Connecting voice chat."
             : status === "reconnecting"
               ? "Restoring the audio connection. Your chat history stays saved."
               : "Speak naturally. DreamLine listens and responds as the conversation continues."}
