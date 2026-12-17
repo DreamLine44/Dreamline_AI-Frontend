@@ -50,11 +50,13 @@ function recognitionConstructor(): SpeechRecognitionConstructor | undefined {
 
 export function createSpeechRecognition(mode: RecognitionMode): SpeechRecognitionLike {
   const Recognition = recognitionConstructor();
-  if (!Recognition) throw new Error("Speech recognition is not supported in this browser.");
+  if (!Recognition) {
+    throw new Error("Speech recognition is not available in this browser. Try a supported browser or your device's keyboard dictation.");
+  }
   const recognition = new Recognition();
   if (mode === "local") {
     if (!("processLocally" in recognition)) {
-      throw new Error("On-device speech recognition is not supported in this browser.");
+      throw new Error("On-device speech is not supported in this browser. To try voice here, change Speech recognition processing to Browser service in Settings; its provider may process audio remotely.");
     }
     recognition.processLocally = true;
   }

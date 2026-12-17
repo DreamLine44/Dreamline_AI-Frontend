@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { ArrowUp, AudioLines, Camera, FileText, FolderPlus, Globe, ImagePlus, Link2, MapPin, Mic, MicOff, Paperclip, Plus, ShieldCheck, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowUp, AudioLines, Camera, FileText, FolderPlus, Globe, ImagePlus, Link2, MapPin, Mic, MicOff, Paperclip, Plus, Square, Volume2, VolumeX, X } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { usePrefs } from "../context/PreferencesContext";
 import { createSpeechRecognition, type SpeechRecognitionLike, type VoiceAssistantStatus } from "../lib/speech";
@@ -47,7 +47,7 @@ export interface ComposerProps {
   sending: boolean; preparingSend: boolean; queuedCount: number; onSend: () => void; onStop: () => void;
   maxInputBytes: number;
   inputRef: RefObject<HTMLTextAreaElement>;
-  onNewPlan: () => void; onAudit: () => void; onGenerateImage: () => void; onReadPage: () => void;
+  onNewPlan: () => void; onReadPage: () => void;
   onCaptureCamera: () => void;
   placeholder?: string;
 }
@@ -415,8 +415,6 @@ export default function Composer(p: ComposerProps) {
           <MenuSep />
           <MenuLabel>Projects and tools</MenuLabel>
           <MenuItem icon={<FolderPlus size={17} />} hint="Give the assistant context" onClick={() => { setMenu(null); p.onNewPlan(); }}>Add a plan or project</MenuItem>
-          <MenuItem icon={<ShieldCheck size={17} />} hint="Upload a ZIP for review" onClick={() => { setMenu(null); p.onAudit(); }}>Audit a project</MenuItem>
-          <MenuItem icon={<Sparkles size={17} />} hint="Describe a picture" onClick={() => { setMenu(null); p.onGenerateImage(); }}>Create an image</MenuItem>
           <MenuItem icon={<Link2 size={17} />} hint="Summarize a public page" onClick={() => { setMenu(null); p.onReadPage(); }}>Read a web page</MenuItem>
           <MenuSep />
           <MenuLabel>For this message only</MenuLabel>

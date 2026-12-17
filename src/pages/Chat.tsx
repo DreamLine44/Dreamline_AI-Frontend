@@ -18,9 +18,8 @@ import { Logo } from "../components/Logo";
 import Composer, { IMAGE_EXT, TEXT_EXT, fileExt, isImage, type VoiceCompletionResult } from "../components/Composer";
 import MessageView, { splitAttachments, type UiMessage } from "../components/MessageView";
 import CameraInspect from "../components/CameraInspect";
-import AuditFlow from "../components/AuditFlow";
 import { PlanForm } from "../components/PlanForm";
-import { ConfirmDialog, Menu, MenuItem, MenuSep, Modal, Notice, Spinner } from "../components/ui";
+import { ConfirmDialog, Menu, MenuItem, MenuSep, Notice, Spinner } from "../components/ui";
 import { matchVoiceCommand } from "../lib/voiceCommands";
 import type { VoiceAssistantStatus } from "../lib/speech";
 import { Capacitor } from "@capacitor/core";
@@ -226,7 +225,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const [startedHere, setStartedHere] = useState(false); // this view created the conversation, so keep the greeting on top
 
   const [pendingTurn, setPendingTurn] = useState<Turn | null>(null);
-  const [auditOpen, setAuditOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
   const [headMenu, setHeadMenu] = useState<HTMLElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -528,7 +526,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     const next = [...filesRef.current];
     for (const file of Array.from(list)) {
       const image = isImage(file);
-      if (!image && !TEXT_EXT.has(fileExt(file.name))) { toast.error(`“${file.name}” is not supported. Use PNG, JPEG, WEBP or GIF images, or a text or source file. For a whole project, use “Audit a project”.`); continue; }
+      if (!image && !TEXT_EXT.has(fileExt(file.name))) { toast.error(`“${file.name}” is not supported. Use PNG, JPEG, WEBP or GIF images, or a text or source file.`); continue; }
       if (file.size > MAX_FILE || (!image && file.size > MAX_TEXT_FILE)) { toast.error(`“${file.name}” is too large (${image ? "4 MiB" : "256 KiB"} maximum).`); continue; }
       if (next.length >= MAX_FILES) { toast.error("Attach at most four files per message."); break; }
       if (next.reduce((n, f) => n + f.size, file.size) > MAX_TOTAL) { toast.error("Attachments must total 10 MiB or less."); continue; }
@@ -1216,7 +1214,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       }}
       sending={sending} preparingSend={preparingSend} queuedCount={queuedCount} onSend={requestSend} onStop={stopCurrentResponse} inputRef={inputRef}
       maxInputBytes={MAX_CONTENT_BYTES}
-      onNewPlan={() => setPlanOpen(true)} onAudit={() => setAuditOpen(true)} onGenerateImage={() => navigate("/images")} onReadPage={() => navigate("/research")}
+      onNewPlan={() => setPlanOpen(true)} onReadPage={() => navigate("/research")}
       onCaptureCamera={() => void captureCameraFrame()}
       placeholder={fresh
         ? lifeMode ? "Tell me about yourself, your day, or what’s on your mind…" : "Ask me anything…"
@@ -1350,7 +1348,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           <p>Tracking uses browser location while this tab is visible, pauses when hidden, and keeps a bounded history in this tab only. You can stop it at any time.</p>
         </ConfirmDialog>
       )}
-      {auditOpen && <Modal title="Audit a project" wide onClose={() => setAuditOpen(false)}><AuditFlow /></Modal>}
       {planOpen && <PlanForm initial={null} onClose={() => setPlanOpen(false)} onSaved={() => { setPlanOpen(false); toast.success("Plan added. The assistant will use it as context until it’s completed."); }} />}
     </div>
   );

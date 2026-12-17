@@ -13,8 +13,6 @@ import Plans from "./pages/Plans";
 import Life from "./pages/Life";
 import Research from "./pages/Research";
 import Nearby from "./pages/Nearby";
-import Images from "./pages/Images";
-import Audit from "./pages/Audit";
 import SettingsPage from "./pages/Settings";
 
 function Gate() {
@@ -35,8 +33,6 @@ function Gate() {
           <Route path="life/memories" element={<Life />} />
           <Route path="research" element={<Research />} />
           <Route path="nearby" element={<Nearby />} />
-          <Route path="images" element={<Images />} />
-          <Route path="audit" element={<Audit />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Route>

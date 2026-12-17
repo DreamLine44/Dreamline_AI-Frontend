@@ -3,7 +3,7 @@ import { AudioLines, Mic, MicOff, X } from "lucide-react";
 import { createSpeechRecognition, type SpeechRecognitionLike } from "../lib/speech";
 import type { VoiceLanguage } from "../context/PreferencesContext";
 
-type VoiceStatus = "listening" | "thinking" | "speaking" | "unavailable";
+type VoiceStatus = "starting" | "listening" | "thinking" | "speaking" | "unavailable";
 
 export interface VoiceConversationHandle {
   start: () => void;
@@ -22,21 +22,29 @@ interface VoiceConversationProps {
 }
 
 const STATUS_TEXT: Record<VoiceStatus, string> = {
+  starting: "Starting microphone",
   listening: "Listening",
   thinking: "Thinking",
   speaking: "Speaking",
   unavailable: "Voice needs attention"
 };
 
-function recognitionErrorMessage(code: string) {
+function recognitionErrorMessage(code: string, recognitionMode: "browser" | "local") {
   if (code === "not-allowed" || code === "service-not-allowed") {
     return "Microphone access was denied. Allow it in your browser or device settings, then try again.";
+  }
+  if (code === "no-speech") {
+    return recognitionMode === "local"
+      ? "I didn't hear any words. Check microphone permission and speak clearly. If On-device only isn't supported here, switch to Browser service in Settings; its provider may process audio remotely."
+      : "I didn't hear any words. Check microphone permission and speak clearly. If this browser cannot recognize speech, try a supported browser or your device's keyboard dictation.";
   }
   if (code === "language-not-supported") {
     return "This speech mode does not support the selected language. Choose another language or recognition mode in Settings.";
   }
   if (code === "network") {
-    return "The browser speech service is unavailable. Check your connection or choose on-device recognition in Settings.";
+    return recognitionMode === "local"
+      ? "On-device speech recognition stopped unexpectedly. Check the installed language pack or select another supported language in Settings."
+      : "The browser speech service is unavailable. Check your connection or choose On-device only in Settings if this browser supports it.";
   }
   return "Speech recognition failed. Check microphone permissions and try again.";
 }
@@ -45,7 +53,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
   { open, language, recognitionMode, voiceURI, voiceRate, voicePitch, voiceVolume, onClose, onDelegation },
   ref
 ) {
-  const [status, setStatus] = useState<VoiceStatus>("listening");
+  const [status, setStatus] = useState<VoiceStatus>("starting");
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [caption, setCaption] = useState("");
@@ -55,6 +63,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const finalTranscriptRef = useRef("");
   const restartTimerRef = useRef<number | null>(null);
+  const startTimerRef = useRef<number | null>(null);
 
   useImperativeHandle(ref, () => ({ start }), [
     language,
@@ -95,7 +104,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
     setError(null);
     setCaption("");
     setReplyCaption("");
-    setStatus("listening");
+    setStatus("starting");
     listen();
   }
 
@@ -116,6 +125,13 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
     recognition.interimResults = true;
     recognitionRef.current = recognition;
     finalTranscriptRef.current = "";
+    recognition.onstart = () => {
+      if (recognitionRef.current !== recognition) return;
+      if (startTimerRef.current !== null) window.clearTimeout(startTimerRef.current);
+      startTimerRef.current = null;
+      setError(null);
+      setStatus("listening");
+    };
     recognition.onresult = (event) => {
       if (recognitionRef.current !== recognition) return;
       const finalParts: string[] = [];
@@ -127,22 +143,29 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
         (result.isFinal ? finalParts : interimParts).push(text);
       }
       finalTranscriptRef.current = finalParts.join(" ").slice(0, 8_000);
-      if (finalParts.length) setError(null);
+      if (finalParts.length || interimParts.length) setError(null);
       setCaption([...finalParts, ...interimParts].join(" ").slice(-800));
     };
     recognition.onerror = (event) => {
       if (recognitionRef.current !== recognition || event.error === "aborted") return;
-      if (event.error === "no-speech") return;
+      if (event.error === "no-speech") {
+        setError(recognitionErrorMessage(event.error, recognitionMode));
+        return;
+      }
       activeRef.current = false;
-      setError(recognitionErrorMessage(event.error));
+      setError(recognitionErrorMessage(event.error, recognitionMode));
       setStatus("unavailable");
     };
     recognition.onend = () => {
+      if (startTimerRef.current !== null) window.clearTimeout(startTimerRef.current);
+      startTimerRef.current = null;
       if (recognitionRef.current === recognition) recognitionRef.current = null;
       if (!activeRef.current || mutedRef.current) return;
       const transcript = finalTranscriptRef.current.trim();
       finalTranscriptRef.current = "";
       if (!transcript) {
+        setError((current) => current ?? recognitionErrorMessage("no-speech", recognitionMode));
+        setStatus("listening");
         scheduleListen(500);
         return;
       }
@@ -152,7 +175,17 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
     };
     try {
       recognition.start();
+      startTimerRef.current = window.setTimeout(() => {
+        if (recognitionRef.current !== recognition) return;
+        recognitionRef.current = null;
+        activeRef.current = false;
+        setError("The browser did not start microphone capture. Check microphone permission and try again.");
+        setStatus("unavailable");
+        recognition.abort();
+      }, 15_000);
     } catch (startError) {
+      if (startTimerRef.current !== null) window.clearTimeout(startTimerRef.current);
+      startTimerRef.current = null;
       recognitionRef.current = null;
       activeRef.current = false;
       setError(startError instanceof Error ? startError.message : "Could not start speech recognition.");
@@ -216,11 +249,13 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
     if (next) {
       recognitionRef.current?.abort();
       recognitionRef.current = null;
+      if (startTimerRef.current !== null) window.clearTimeout(startTimerRef.current);
+      startTimerRef.current = null;
       if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
     } else {
       setError(null);
-      setStatus("listening");
+      setStatus("starting");
       listen();
     }
   }
@@ -235,6 +270,8 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
     activeRef.current = false;
     recognitionRef.current?.abort();
     recognitionRef.current = null;
+    if (startTimerRef.current !== null) window.clearTimeout(startTimerRef.current);
+    startTimerRef.current = null;
     if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
     restartTimerRef.current = null;
     if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
@@ -272,7 +309,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
         </button>
       </div>
       <p className="voice-call-footnote">
-        Voice input and playback use built-in speech features; this conversation does not use OpenAI Realtime. Browser speech may be processed by your browser provider; choose On-device only in Settings to avoid remote speech recognition. AI replies use the server-selected model, so provider availability and any usage limits depend on server configuration.
+        Voice input and playback use built-in speech features; this conversation does not use OpenAI Realtime. {recognitionMode === "local" ? "On-device only never falls back to remote recognition; if unsupported here, switch to Browser service in Settings to try again, knowing its provider may process audio remotely." : "Browser speech may be processed by your browser provider."} AI replies use the server-selected model, so provider availability and any usage limits depend on server configuration.
       </p>
     </div>
   );

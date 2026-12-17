@@ -307,7 +307,11 @@ export default function Settings() {
                   <option value="es-ES">Spanish</option>
                 </select>
               </Row>
-              <Row title="Speech recognition processing" hint={prefs.recognitionMode === "local" ? "Requires a supported browser and an installed on-device language pack; no remote fallback is used." : "Browser speech services may send audio to the browser vendor for recognition."}>
+              <Row title="Speech recognition processing" hint={prefs.recognitionMode === "local"
+                ? localSpeechAvailability === "unsupported"
+                  ? "This browser does not support on-device recognition. Switch to Browser service to try voice here; its provider may process audio remotely. There is no automatic fallback."
+                  : "Requires a supported browser and an installed on-device language pack; no remote fallback is used."
+                : "Browser speech services may send audio to the browser vendor for recognition."}>
                 <select className="select sm" aria-label="Speech recognition processing" value={prefs.recognitionMode}
                   onChange={(event) => {
                     const recognitionMode = event.target.value === "local" ? "local" : "browser";
