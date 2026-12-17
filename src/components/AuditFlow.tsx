@@ -56,7 +56,7 @@ export default function AuditFlow() {
 
       <label className="check">
         <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-        <span>I agree that eligible source files will be sent to the configured AI provider for review. Secret-like files are skipped.</span>
+        <span>I agree that eligible source files will be sent to the AI service for review. Secret-like files are skipped.</span>
       </label>
 
       <Notice tone="warn">This is an AI-assisted review, not a guarantee. Read the patches and run your own tests before using them. Limited to 5 audits per hour; large projects can take several minutes.</Notice>

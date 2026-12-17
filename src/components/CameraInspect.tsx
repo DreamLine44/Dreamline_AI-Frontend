@@ -161,7 +161,7 @@ export default function CameraInspect({ onClose, onCaptured }: CameraInspectProp
       </>
     }>
       <div className="stack">
-        <p className="small muted">The camera stays on this device until you capture or close this view. OCR runs on this device; first use loads several megabytes of runtime and English model files from this app. The OCR library caches the language data locally; other assets follow browser caching policies. The image is attached to your message, and sending it to the configured AI provider requires the usual attachment confirmation.</p>
+        <p className="small muted">The camera stays on this device until you capture or close this view. Text recognition runs on this device; the image is attached to your message, and sending it to the AI service requires the usual attachment confirmation.</p>
         {error && <Notice tone="error">{error}</Notice>}
         {deviceWarning && <Notice tone="info">{deviceWarning}</Notice>}
         {starting && <Spinner label="Opening camera" />}

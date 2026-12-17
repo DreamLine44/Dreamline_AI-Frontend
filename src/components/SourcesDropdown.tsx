@@ -53,8 +53,6 @@ export default function SourcesDropdown({ sources, label = "Sources" }: {
               </a>
               <span className="source-meta">
                 {[
-                  source.domain,
-                  source.provider ? `via ${source.provider}` : "",
                   source.publishedAt ? `Published ${source.publishedAt}` : "",
                   source.retrievedAt ? `Retrieved ${source.retrievedAt}` : ""
                 ].filter(Boolean).join(" · ")}

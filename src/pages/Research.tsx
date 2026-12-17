@@ -10,7 +10,7 @@ import SourcesDropdown from "../components/SourcesDropdown";
 import { ConfirmDialog, EmptyState, Notice, PageHead, Spinner } from "../components/ui";
 import JobFinder from "./JobFinder";
 
-interface Stored { id: string; input: string; model: "mini" | "pro"; createdAt: string }
+interface Stored { id: string; input: string; depth: "standard" | "advanced"; createdAt: string }
 const FINAL = new Set(["completed", "failed"]);
 
 export default function Research() {
@@ -20,12 +20,20 @@ export default function Research() {
   const [status, setStatus] = useState<ResearchStatus | null>(null);
   const [tasks, setTasks] = useState<Record<string, ResearchTask>>({});
   const [stored, setStored] = useState<Stored[]>(() => {
-    try { return JSON.parse(localStorage.getItem(storeKey) ?? "[]") as Stored[]; } catch { return []; }
+    try {
+      const saved = JSON.parse(localStorage.getItem(storeKey) ?? "[]") as Array<Stored & { model?: "mini" | "pro" }>;
+      return saved.map(({ id, input, depth: savedDepth, model: savedModel, createdAt }) => ({
+        id,
+        input,
+        depth: savedDepth ?? (savedModel === "pro" ? "advanced" : "standard"),
+        createdAt
+      }));
+    } catch { return []; }
   });
   const [selected, setSelected] = useState<string | null>(null);
 
   const [input, setInput] = useState("");
-  const [model, setModel] = useState<"mini" | "pro">("mini");
+  const [depth, setDepth] = useState<"standard" | "advanced">("standard");
   const [starting, setStarting] = useState(false);
   const [confirmPro, setConfirmPro] = useState(false);
   const [placeQuery, setPlaceQuery] = useState("");
@@ -37,7 +45,7 @@ export default function Research() {
   useEffect(() => {
     api<{ tasks: ResearchTask[] }>("/research/tasks?limit=20")
       .then(({ tasks: recent }) => {
-        const nextStored = recent.map(({ id, input, model, createdAt }) => ({ id, input, model, createdAt }));
+        const nextStored = recent.map(({ id, input, depth, createdAt }) => ({ id, input, depth, createdAt }));
         setStored(nextStored);
         setTasks((currentTasks) => ({
           ...currentTasks,
@@ -77,7 +85,7 @@ export default function Research() {
 
   async function start(e: FormEvent) {
     e.preventDefault();
-    if (model === "pro") {
+    if (depth === "advanced") {
       setConfirmPro(true);
       return;
     }
@@ -87,18 +95,18 @@ export default function Research() {
   async function submit(confirmHighCost: boolean) {
     const text = input.trim();
     if (!text) return;
-    const sig = `${model}:${text}`;
+    const sig = `${depth}:${text}`;
     if (idem.current?.sig !== sig) idem.current = { sig, key: crypto.randomUUID() };
     setStarting(true);
     try {
       const task = await api<ResearchTask>("/research/tasks", {
         method: "POST",
-        body: { input: text, model, ...(confirmHighCost ? { confirmHighCost: true } : {}) },
+        body: { input: text, depth, ...(confirmHighCost ? { confirmHighCost: true } : {}) },
         headers: { "Idempotency-Key": idem.current.key }
       });
       idem.current = null;
       setTasks((t) => ({ ...t, [task.id]: task }));
-      setStored((s) => [{ id: task.id, input: text, model, createdAt: task.createdAt }, ...s.filter((x) => x.id !== task.id)].slice(0, 20));
+      setStored((s) => [{ id: task.id, input: text, depth, createdAt: task.createdAt }, ...s.filter((x) => x.id !== task.id)].slice(0, 20));
       setSelected(task.id); setInput("");
       toast.success("Research started. This can take a few minutes.");
     } catch (err) { toast.error(err instanceof ApiError ? err.message : "Could not start the research."); }
@@ -140,32 +148,27 @@ export default function Research() {
 
       <section className="panel stack">
         <h2><MapPin size={18} /> Live places and addresses</h2>
-        <p className="muted small">Search configured live web providers for a named place, business, landmark, or address. Results are source snippets, not confirmed map listings or verified opening hours. Your query is sent to each configured provider; provider fees or rate limits may apply. Limited to 10 searches per hour.</p>
-        {!status?.enabled && <Notice tone="warn">Live place research is unavailable until a web-search provider is configured.</Notice>}
+        <p className="muted small">Search the public web for a named place, business, landmark, or address. Results are source snippets, not confirmed map listings or verified opening hours. Usage limits or charges may apply. Limited to 10 searches per hour.</p>
+        {!status?.enabled && <Notice tone="warn">Live place research is currently unavailable.</Notice>}
         <form className="row wrap" onSubmit={searchPlaces}>
           <input className="input grow" value={placeQuery} maxLength={500} onChange={(event) => setPlaceQuery(event.target.value)}
             placeholder="e.g. pharmacies near Kotu, or the address of a named business" aria-label="Place or address to research" />
           <button className="btn primary" disabled={!placeQuery.trim() || placeBusy || !status?.enabled}>
-            {placeBusy ? <Spinner label="Searching providers" /> : <><Search size={16} /> Search live sources</>}
+            {placeBusy ? <Spinner label="Searching sources" /> : <><Search size={16} /> Search live sources</>}
           </button>
         </form>
         {placeResult && (
           <div className="stack">
             <div className="row wrap">
               <span className="small muted">Searched {new Date(placeResult.searchedAt).toLocaleString()}</span>
-              {placeResult.providers.map((provider) => (
-                <span key={provider.id} className={`pill ${provider.status === "searched" ? "ok" : "off"}`}>
-                  {provider.name}: {provider.status === "searched" ? `${provider.resultCount} results` : `unavailable (${provider.errorCode ?? "error"})`}
-                </span>
-              ))}
             </div>
-            {placeResult.partial && <Notice tone="warn">Some providers did not return results. Findings may be incomplete.</Notice>}
+            {placeResult.partial && <Notice tone="warn">Some sources were unavailable; findings may be incomplete.</Notice>}
             {!placeResult.sources.length ? <Notice tone="warn">No usable live source snippets were returned for this search.</Notice> : (
               <ul className="places">
                 {placeResult.sources.map((source) => (
-                  <li key={`${source.provider}:${source.url}`}>
+                  <li key={source.url}>
                     <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
-                    <span className="small muted">{source.provider}{source.publishedAt ? ` · Provider date: ${new Date(source.publishedAt).toLocaleDateString()}` : ""}</span>
+                    {source.publishedAt && <span className="small muted">Published {new Date(source.publishedAt).toLocaleDateString()}</span>}
                     <p className="small">{source.content}</p>
                   </li>
                 ))}
@@ -178,17 +181,8 @@ export default function Research() {
       <div className="grid-2">
         <section className="panel stack">
           <h2><Telescope size={18} /> Deep research</h2>
-          <p className="muted small">Uses Tavily Deep Research when configured, enriched with live evidence from all configured search providers. Without Tavily, it returns an attributed multi-provider source report. Search queries are sent to each configured provider; provider fees and rate limits may apply. Limited to 3 new tasks per hour.</p>
-          {status && !status.deepResearchEnabled && <Notice tone="warn">Deep Research is not configured on the server.</Notice>}
-          {status?.deepResearchProviders?.length ? (
-            <div className="row wrap" aria-label="Research provider availability">
-              {status.deepResearchProviders.map((provider) => (
-                <span key={`${provider.type}:${provider.id}`} className={`pill ${provider.configured ? "ok" : "off"}`}>
-                  {provider.name}: {provider.configured ? "available" : "not configured"}
-                </span>
-              ))}
-            </div>
-          ) : null}
+          <p className="muted small">Research combines information from multiple public sources. Search queries are sent to live search services; usage limits or charges may apply. Limited to 3 new tasks per hour.</p>
+          {status && !status.deepResearchEnabled && <Notice tone="warn">Deep research is currently unavailable.</Notice>}
           <form className="stack" onSubmit={start}>
             <label className="field">What should be researched?
               <textarea className="textarea" rows={4} value={input} maxLength={4000} onChange={(e) => setInput(e.target.value)}
@@ -197,8 +191,8 @@ export default function Research() {
             </label>
             <div className="row wrap">
               <label className="field inline">Depth
-                <select className="select" value={model} onChange={(e) => setModel(e.target.value as "mini" | "pro")}>
-                  <option value="mini">Mini (default)</option><option value="pro">Pro</option>
+                <select className="select" value={depth} onChange={(e) => setDepth(e.target.value as "standard" | "advanced")}>
+                  <option value="standard">Standard (default)</option><option value="advanced">Advanced</option>
                 </select>
               </label>
               <span className="grow" />
@@ -215,7 +209,7 @@ export default function Research() {
                 <li key={s.id}>
                   <button className={`task ${selected === s.id ? "active" : ""}`} onClick={() => setSelected(s.id)}>
                     <span className="task-input">{s.input}</span>
-                    <span className="row small muted"><StatusPill status={t?.status ?? "pending"} /> {s.model} · {timeAgo(s.createdAt)}</span>
+                    <span className="row small muted"><StatusPill status={t?.status ?? "pending"} /> {s.depth} · {timeAgo(s.createdAt)}</span>
                   </button>
                 </li>
               );
@@ -226,10 +220,10 @@ export default function Research() {
         <section className="panel stack">
           {!current ? <EmptyState icon={<FileSearch size={28} />} title="Select a research task">Its report and sources show up here.</EmptyState> : (
             <>
-              <div className="row wrap"><StatusPill status={current.status} /><span className="small muted">{current.model} · {timeAgo(current.createdAt)}{current.usageCredits != null ? ` · ${current.usageCredits} credits` : ""}</span></div>
+              <div className="row wrap"><StatusPill status={current.status} /><span className="small muted">{current.depth} · {timeAgo(current.createdAt)}</span></div>
               <h3 className="clamp">{current.input}</h3>
               {!FINAL.has(current.status) && <Spinner label="Researching… this page updates automatically." />}
-              {current.status === "failed" && <Notice tone="error">The research failed ({current.errorCode ?? "provider error"}). Start it again.</Notice>}
+              {current.status === "failed" && <Notice tone="error">The research could not be completed. Try starting it again.</Notice>}
               {current.report && <Markdown>{current.report}</Markdown>}
               {current.sources && <SourcesDropdown sources={current.sources} />}
             </>
@@ -240,12 +234,12 @@ export default function Research() {
       <Extractor enabled={status?.websiteExtractionEnabled !== false} />
       {confirmPro && (
         <ConfirmDialog
-          title="Start Pro research?"
+          title="Start advanced research?"
           confirmLabel="I understand — start"
           onConfirm={() => { setConfirmPro(false); void submit(true); }}
           onCancel={() => setConfirmPro(false)}
         >
-          <p>Pro research may use substantially more provider credits than Mini. Check the current provider pricing and confirm only if you accept the possible cost. Configured search providers may also charge for their searches.</p>
+          <p>Advanced research may use substantially more search resources than Standard. Usage limits or charges may apply; continue only if you accept the possible cost.</p>
         </ConfirmDialog>
       )}
     </div>
@@ -271,7 +265,7 @@ function Extractor({ enabled }: { enabled: boolean }) {
     <section className="panel stack">
       <h2><Link2 size={18} /> Read a web page</h2>
       <p className="muted small">Fetches one public HTTPS page as text. Nothing is saved. Limited to 5 pages per hour.</p>
-      {!enabled && <Notice tone="warn">Page reading is not configured on the server.</Notice>}
+      {!enabled && <Notice tone="warn">Page reading is currently unavailable.</Notice>}
       <form className="row wrap" onSubmit={run}>
         <input className="input grow" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/article" aria-label="Page address" />
         <button className="btn primary" disabled={!url.trim() || busy || !enabled}>{busy ? <Spinner /> : "Read page"}</button>
@@ -294,5 +288,5 @@ function Extractor({ enabled }: { enabled: boolean }) {
   );
 }
 
-const Pill = ({ ok, label }: { ok: boolean; label: string }) => <span className={`pill ${ok ? "ok" : "off"}`}>{label}: {ok ? "on" : "not configured"}</span>;
+const Pill = ({ ok, label }: { ok: boolean; label: string }) => <span className={`pill ${ok ? "ok" : "off"}`}>{label}: {ok ? "available" : "unavailable"}</span>;
 const StatusPill = ({ status }: { status: string }) => <span className={`pill s-${status}`}>{status.replace("_", " ")}</span>;

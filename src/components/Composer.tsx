@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { ArrowUp, AudioLines, Camera, FileText, FolderPlus, Globe, ImagePlus, Link2, MapPin, Mic, MicOff, Paperclip, Plus, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowUp, AudioLines, FileText, Globe, ImagePlus, Link2, MapPin, Mic, MicOff, Paperclip, Plus, Square, Volume2, VolumeX, X } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { usePrefs } from "../context/PreferencesContext";
 import { createSpeechRecognition, type SpeechRecognitionLike, type VoiceAssistantStatus } from "../lib/speech";
 import { monitorLocalSpeech } from "../lib/voiceActivity";
-import VoiceConversation, { type VoiceConversationHandle } from "./VoiceConversation";
+import LiveVoiceCall, { type LiveVoiceCallHandle } from "./LiveVoiceCall";
 import { Menu, MenuItem, MenuLabel, MenuSep, MenuToggle } from "./ui";
 
 export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -42,13 +42,18 @@ export interface ComposerProps {
   onVoiceStart?: () => void;
   onVoiceComplete?: (text: string, autoSend: boolean) => VoiceCompletionResult | Promise<VoiceCompletionResult>;
   onVoiceState?: (state: VoiceAssistantStatus) => void;
-  onLiveVoiceDelegation?: (transcript: string, delegationId: string, sendResult: (content: string) => void) => void;
+  onLiveVoiceDelegation?: (
+    transcript: string,
+    callId: string,
+    sendResult: (content: string) => void,
+    sendProgress: (text: string, final: boolean) => void
+  ) => void;
+  onLiveVoiceInterrupt?: () => void;
   onToggleVoiceResponses?: () => void;
   sending: boolean; preparingSend: boolean; queuedCount: number; onSend: () => void; onStop: () => void;
   maxInputBytes: number;
   inputRef: RefObject<HTMLTextAreaElement>;
-  onNewPlan: () => void; onReadPage: () => void;
-  onCaptureCamera: () => void;
+  onReadPage: () => void;
   placeholder?: string;
 }
 
@@ -64,7 +69,7 @@ export default function Composer(p: ComposerProps) {
   const finalTranscriptRef = useRef("");
   const monitorAbortRef = useRef<AbortController | null>(null);
   const monitorCleanupRef = useRef<(() => void) | null>(null);
-  const liveVoiceRef = useRef<VoiceConversationHandle>(null);
+  const liveVoiceRef = useRef<LiveVoiceCallHandle>(null);
   const recognitionFailedRef = useRef(false);
   const recognitionNoSpeechRef = useRef(false);
   const imageRef = useRef<HTMLInputElement>(null);
@@ -302,7 +307,7 @@ export default function Composer(p: ComposerProps) {
     finalTranscriptRef.current = "";
     setVoiceNotice({
       text: p.recognitionMode === "local"
-        ? "Listening with on-device recognition. Audio is not sent to DreamLine or a speech provider."
+        ? "Listening with on-device recognition. Audio is not sent to DreamLine or a speech-recognition service."
         : "Listening with your browser's speech service, which may process audio remotely. Only the transcript is sent to DreamLine."
     });
     try {
@@ -326,15 +331,11 @@ export default function Composer(p: ComposerProps) {
 
   return (
     <div className="composer">
-      <VoiceConversation ref={liveVoiceRef} open={voiceConversationActive}
+      <LiveVoiceCall ref={liveVoiceRef} open={voiceConversationActive}
         language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
-        recognitionMode={p.recognitionMode}
-        voiceURI={prefs.voiceURI}
-        voiceRate={prefs.voiceRate}
-        voicePitch={prefs.voicePitch}
-        voiceVolume={prefs.voiceVolume}
         onClose={() => setVoiceConversationActive(false)}
-        onDelegation={p.onLiveVoiceDelegation ?? (() => {})} />
+        onDelegation={p.onLiveVoiceDelegation ?? (() => {})}
+        onInterrupt={p.onLiveVoiceInterrupt ?? (() => {})} />
       {monitoringBargeIn && <p className="voice-session" role="status">Listening locally for an interruption; microphone audio is not uploaded.</p>}
       <div className={`composer-box ${p.sending ? "busy" : ""}`}>
         {(p.files.length > 0 || hasTools) && (
@@ -360,7 +361,7 @@ export default function Composer(p: ComposerProps) {
           <input ref={imageRef} type="file" multiple hidden accept={ACCEPT_IMAGES} onChange={(e) => { p.onAddFiles(e.target.files); e.target.value = ""; }} />
           <input ref={fileRef} type="file" multiple hidden accept={ACCEPT_FILES} onChange={(e) => { p.onAddFiles(e.target.files); e.target.value = ""; }} />
 
-          <button className={`plus-btn ${menu ? "open" : ""}`} onClick={(e) => setMenu(menu ? null : e.currentTarget)} aria-label="Add to message" aria-haspopup="menu" aria-expanded={!!menu} title="Add files, images, projects and tools">
+          <button className={`plus-btn ${menu ? "open" : ""}`} onClick={(e) => setMenu(menu ? null : e.currentTarget)} aria-label="Add to message" aria-haspopup="menu" aria-expanded={!!menu} title="Add images, files or tools">
             <Plus size={20} />
           </button>
           <button
@@ -380,7 +381,7 @@ export default function Composer(p: ComposerProps) {
               aria-label="Start voice chat"
               title={p.text.trim() || p.files.length > 0
                 ? "Send or clear the current draft before starting voice chat."
-                : "Start a voice conversation using your device's speech features."}>
+                : "Start a real-time voice conversation using the self-hosted speech service."}>
               <AudioLines size={19} />
           </button>
           {p.onToggleVoiceResponses && (
@@ -410,22 +411,20 @@ export default function Composer(p: ComposerProps) {
         <Menu anchor={menu} onClose={() => setMenu(null)} side="top">
           <MenuLabel>Add to this message</MenuLabel>
           <MenuItem icon={<ImagePlus size={17} />} hint="PNG, JPEG, WEBP or GIF" onClick={() => pick(imageRef)}>Photos and images</MenuItem>
-          <MenuItem icon={<Camera size={17} />} hint="Capture and read visible text" onClick={() => { setMenu(null); p.onCaptureCamera(); }}>Camera view</MenuItem>
           <MenuItem icon={<Paperclip size={17} />} hint="Text and source files" onClick={() => pick(fileRef)}>Files</MenuItem>
           <MenuSep />
-          <MenuLabel>Projects and tools</MenuLabel>
-          <MenuItem icon={<FolderPlus size={17} />} hint="Give the assistant context" onClick={() => { setMenu(null); p.onNewPlan(); }}>Add a plan or project</MenuItem>
+          <MenuLabel>Tools</MenuLabel>
           <MenuItem icon={<Link2 size={17} />} hint="Summarize a public page" onClick={() => { setMenu(null); p.onReadPage(); }}>Read a web page</MenuItem>
           <MenuSep />
           <MenuLabel>For this message only</MenuLabel>
           <MenuToggle icon={<Globe size={17} />} checked={p.research} onChange={p.setResearch} disabled={!p.canResearch || p.sending}
-            hint={p.canResearch ? "Search all configured web providers once; your message and recent context are shared with each. Provider fees and limits may apply." : "Not configured on the server"}>Web research</MenuToggle>
+            hint={p.canResearch ? "Search live sources once; your message and recent context are shared for the search. Usage limits or charges may apply." : "Live research is currently unavailable."}>Web research</MenuToggle>
           <MenuToggle icon={<MapPin size={17} />} checked={p.location} onChange={() => { setMenu(null); p.toggleLocation(); }} disabled={p.sending || p.locating}
             hint={p.locating ? "Finding your position…" : "Share current location with this message; location-aware questions also request a fresh fix"}>Location</MenuToggle>
           <MenuSep />
           <MenuLabel>Keep on until you turn it off</MenuLabel>
           <MenuToggle icon={<Globe size={17} />} checked={p.alwaysResearch} onChange={p.setAlwaysResearch} disabled={p.sending || !p.alwaysResearchReady || (!p.canResearch && !p.alwaysResearch)}
-            hint={p.canResearch ? "Automatically search only when current facts or explicit research would help. Greetings and ordinary conversation stay in chat. Your message and recent context may be shared with configured providers; quotas or fees may apply." : "Not configured on the server"}>Auto-search when useful</MenuToggle>
+            hint={p.canResearch ? "Automatically search only when current facts or explicit research would help. Greetings and ordinary conversation stay in chat. Your message and recent context may be shared for searches; usage limits or charges may apply." : "Live research is currently unavailable."}>Auto-search when useful</MenuToggle>
           <MenuToggle icon={<MapPin size={17} />} checked={p.alwaysLocation} onChange={() => { setMenu(null); p.toggleAlwaysLocation(); }} disabled={p.sending || p.locating}
             hint={p.locating ? "Getting your current position…" : "Shares fresh fixes with every message; location-aware questions request one fix even when this is off. Tracking pauses when this tab is hidden"}>Always share location</MenuToggle>
         </Menu>

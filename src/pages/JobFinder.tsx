@@ -32,8 +32,6 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
     }
   }
 
-  const providerNames = new Map((result?.providers ?? []).map((provider) => [provider.id, provider.name]));
-
   return (
     <section className="panel stack job-finder">
       <div className="row wrap">
@@ -41,7 +39,7 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
         {result && <span className="pill ok">{result.opportunities.length} leads</span>}
       </div>
       <p className="muted small">Search live web indexes for recent openings across experience levels. Older and undated sources are labeled; the source itself must still confirm that a role is open.</p>
-      {enabled === false && <Notice tone="warn">Live web search is not configured on the server.</Notice>}
+      {enabled === false && <Notice tone="warn">Live job search is currently unavailable.</Notice>}
       <form className="job-search-form" onSubmit={search}>
         <label className="field">Role or keywords
           <input className="input" value={role} maxLength={160} onChange={(event) => setRole(event.target.value)} placeholder="e.g. nursing, software developer" required />
@@ -53,7 +51,7 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
           {busy ? <Spinner /> : <><Search size={16} /> Search jobs</>}
         </button>
       </form>
-      <p className="small muted">Each search queries every configured web provider once and may read up to 3 public job pages. Provider quotas or credits may apply; limited to 3 searches per hour.</p>
+      <p className="small muted">Searches may read up to 3 public job pages. Usage limits or charges may apply; limited to 3 searches per hour.</p>
 
       {result && (
         <div className="stack job-search-results" aria-live="polite">
@@ -61,13 +59,8 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
             <span>Searching for <strong>{result.role}</strong> in <strong>{result.location}</strong></span>
             <span className="grow" />
             {result.pageReads.attempted > 0 && (
-              <span className="pill">{result.pageReads.provider}: {result.pageReads.succeeded}/{result.pageReads.attempted} pages read</span>
+              <span className="pill">{result.pageReads.succeeded}/{result.pageReads.attempted} pages read</span>
             )}
-            {result.providers.map((provider) => (
-              <span className={`pill ${provider.status === "searched" ? "ok" : "off"}`} key={provider.id}>
-                {provider.name}: {provider.status === "searched" ? `${provider.resultCount} results` : "unavailable"}
-              </span>
-            ))}
           </div>
           <Notice tone="warn">{result.notice}</Notice>
           {result.opportunities.length > 0 && (
@@ -113,7 +106,7 @@ export default function JobFinder({ enabled }: { enabled?: boolean }) {
                     </div>
                     <p className="job-excerpt">{job.excerpt}</p>
                     <div className="row wrap small muted">
-                      <span>Found via {providerNames.get(job.source.provider) ?? job.source.provider} · {job.source.pageRead ? "source page read" : "search excerpt"}</span>
+                      <span>{job.source.pageRead ? "Source page read" : "Search excerpt"}</span>
                       <span className="grow" />
                       <a className="btn ghost sm" href={job.source.url} target="_blank" rel="noopener noreferrer nofollow">
                         Open source listing <ArrowUpRight size={14} />

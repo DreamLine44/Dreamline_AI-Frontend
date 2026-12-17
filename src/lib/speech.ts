@@ -56,7 +56,7 @@ export function createSpeechRecognition(mode: RecognitionMode): SpeechRecognitio
   const recognition = new Recognition();
   if (mode === "local") {
     if (!("processLocally" in recognition)) {
-      throw new Error("On-device speech is not supported in this browser. To try voice here, change Speech recognition processing to Browser service in Settings; its provider may process audio remotely.");
+      throw new Error("On-device speech is not supported in this browser. To try voice here, change Speech recognition processing to Browser service in Settings; browser speech recognition may process audio remotely.");
     }
     recognition.processLocally = true;
   }

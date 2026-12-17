@@ -21,29 +21,6 @@ const MAX_WEB_AREA_SEARCH_ACCURACY_METERS = 5000;
 const MAX_PRECISE_GEOCODE_ACCURACY_METERS = 500;
 const CLEAR_RESULTS_AFTER_MOVEMENT_METERS = 100;
 const CLOSE_PLACES_RADIUS_METERS = 1000;
-const GEOCODE_PROVIDER_ORDER: Record<string, number> = {
-  locationiq: 0,
-  geoapify: 1,
-  openstreetmap: 2,
-  tomtom: 3
-};
-
-function orderedGeocodeProviderMatches(matches: NonNullable<Geocode["providerMatches"]>) {
-  return [...matches].sort((first, second) =>
-    (GEOCODE_PROVIDER_ORDER[first.provider] ?? Number.MAX_SAFE_INTEGER)
-      - (GEOCODE_PROVIDER_ORDER[second.provider] ?? Number.MAX_SAFE_INTEGER)
-  );
-}
-
-function providerLabel(provider: string) {
-  return ({
-    geoapify: "Geoapify",
-    locationiq: "LocationIQ",
-    tomtom: "TomTom",
-    google_places: "Google Places",
-    openstreetmap: "OpenStreetMap"
-  } as Record<string, string>)[provider] ?? "configured provider";
-}
 
 function distanceBetweenCoordinates(
   first: { latitude: number; longitude: number },
@@ -97,8 +74,6 @@ export default function NearbyPage() {
   const [weather, setWeather] = useState<Weather | null>(null);
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [nearby, setNearby] = useState<Nearby | null>(null);
-  const [nearbyProvider, setNearbyProvider] = useState<string>("unconfigured");
-  const [locationIqNearbyDisabled, setLocationIqNearbyDisabled] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [mapLoading, setMapLoading] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -121,27 +96,6 @@ export default function NearbyPage() {
     : /Android/i.test(navigator.userAgent)
       ? "On Android: tap the lock icon next to the address, open Permissions, set Location to Allow, then reload."
       : "Click the lock/site icon next to the address, open Site settings, set Location to Allow, then reload.";
-
-  useEffect(() => {
-    let active = true;
-    api<{
-      nearby?: { provider?: string; providers?: Array<{ id: string; configured: boolean }> };
-      reverseGeocoding?: { providers?: Array<{ id: string; configured: boolean }> };
-    }>("/location/providers")
-      .then(({ nearby: nearbyStatus, reverseGeocoding }) => {
-        if (!active) return;
-        setNearbyProvider(nearbyStatus?.provider ?? "unconfigured");
-        const nearbyLocationIqEnabled = nearbyStatus?.providers?.some(
-          (provider) => provider.id === "locationiq" && provider.configured
-        ) ?? false;
-        const locationIqReverseConfigured = reverseGeocoding?.providers?.some(
-          (provider) => provider.id === "locationiq" && provider.configured
-        ) ?? false;
-        setLocationIqNearbyDisabled(locationIqReverseConfigured && !nearbyLocationIqEnabled);
-      })
-      .catch(() => { if (active) setNearbyProvider("unconfigured"); });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -269,7 +223,7 @@ export default function NearbyPage() {
   }
   async function researchLiveNearby(location: LocationFix, requestGeneration: number) {
     if (placeResearchStatusLoaded && !placeResearchEnabled) {
-      setLiveNearbyResearchError("Live web research is not configured on the server; only mapped-provider results are available.");
+      setLiveNearbyResearchError("Live web research is currently unavailable; mapped results may still be available.");
       return;
     }
     const controller = new AbortController();
@@ -559,7 +513,7 @@ export default function NearbyPage() {
                   onChange={toggleAutoResearchSurroundings}
                   disabled={!device.alwaysShareLocation}
                 />
-                <span><strong>Automatically research surroundings</strong><small>Off by default. With continuous sharing enabled, searches mapped places within 5 km after a fresh fix, at most once every 15 minutes. This is a recent snapshot; every new nearby chat question makes a fresh provider request.</small></span>
+                <span><strong>Automatically research surroundings</strong><small>Off by default. With continuous sharing enabled, searches mapped places within 5 km after a fresh fix, at most once every 15 minutes. This is a recent snapshot; every new nearby chat question makes a fresh search.</small></span>
               </label>
               {device.autoResearchSurroundings && (
                 <p className="small muted" role="status">
@@ -696,44 +650,28 @@ export default function NearbyPage() {
               <input type="checkbox" checked={researchAreaOnline} disabled={!placeResearchEnabled} onChange={(event) => setResearchAreaOnline(event.target.checked)} />
               <span>If no street is mapped, search the web for this area name (not your coordinates)</span>
             </label>}
-            {preciseLookup && !placeResearchEnabled && <p className="small muted">Area web research is unavailable until a web-search provider is configured.</p>}
+            {preciseLookup && !placeResearchEnabled && <p className="small muted">Area web research is currently unavailable.</p>}
             <details className="nearby-details">
               <summary>What gets shared and lookup limits</summary>
               <p className="small muted">Area lookup rounds coordinates to about a 100 m grid; precise lookup shares exact coordinates and requires accuracy within 500 m. Nearby distance search requires accuracy within 100 m. Map coverage can be incomplete.</p>
-              <p className="small muted">Each lookup bypasses the app's cached answer. Precise lookup compares configured geocoders and prioritizes agreement among LocationIQ, Geoapify, and OpenStreetMap. TomTom stays last in the comparison and cannot override conflicting results. Provider data may still be outdated; provider quotas or fees may apply.</p>
+              <p className="small muted">Each lookup requests fresh map information and prioritizes agreement between available map sources. Results may be outdated or incomplete; usage limits or fees may apply.</p>
             </details>
             {place && <div className="result"><strong>{place.label}</strong> <span className="small muted">({place.precision} lookup)</span>{place.plusCode && <><br /><span className="small">Plus Code: <strong>{place.plusCode}</strong></span></>}<br /><a className="small" href={place.attributionUrl} target="_blank" rel="noopener noreferrer">{place.attribution}</a></div>}
-            {place && (
-              place.ignoredProviders?.length || (place.providerMatches && place.providerMatches.length > 1)
-            ) && (
-              <details className="nearby-details">
-                <summary>
-                  {place.ignoredProviders?.length
-                    ? `Compare sources (conflicting results are shown but not selected: ${place.ignoredProviders.map(providerLabel).join(", ")})`
-                    : "Compare map sources"}
-                </summary>
-                <ul>{place.providerMatches && orderedGeocodeProviderMatches(place.providerMatches).map((match) => (
-                  <li key={`${match.provider}-${match.label}`}>
-                    {providerLabel(match.provider)}{place.ignoredProviders?.includes(match.provider) ? " (not used for the main result)" : ""}: {match.label}
-                  </li>
-                ))}</ul>
-              </details>
-            )}
-            {place && preciseLookup && place.precision !== "address" && !place.providerMatches?.length && (
+            {place && preciseLookup && place.precision !== "address" && !place.hasAlternativeMatch && (
               <Notice tone="warn">No mapped street-level address was found for this point. Device accuracy describes how precisely the device estimated its position, not whether map data contains a street here. Use the coordinates or Plus Code to identify the point; the area label is not a street address.</Notice>
             )}
             {areaResearchBusy && <div role="status"><Spinner label="Researching the named area" /></div>}
             {areaResearchResult && (
               <section className="result stack" aria-label="Web research for this area">
                 <strong>Web research for {areaResearchResult.query}</strong>
-                <p className="small muted">These provider snippets may help identify local names, but they are not map-verified and do not establish an exact street address or your precise position.</p>
+                <p className="small muted">These web snippets may help identify local names, but they are not map-verified and do not establish an exact street address or your precise position.</p>
                 {areaResearchResult.partial && <Notice tone="warn">Some web sources were unavailable; the findings may be incomplete.</Notice>}
                 {!areaResearchResult.sources.length
                   ? <p className="small muted">No usable web mentions were returned for this area.</p>
                   : <ul className="places">{areaResearchResult.sources.map((source) => (
-                    <li key={`${source.provider}:${source.url}`}>
+                    <li key={source.url}>
                       <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
-                      <span className="small muted">{source.provider}{source.publishedAt ? ` · Provider date: ${new Date(source.publishedAt).toLocaleDateString()}` : ""}</span>
+                      {source.publishedAt && <span className="small muted">Published {new Date(source.publishedAt).toLocaleDateString()}</span>}
                       <p className="small">{cleanResearchExcerpt(source.content)}</p>
                     </li>
                   ))}</ul>}
@@ -805,20 +743,12 @@ export default function NearbyPage() {
               >{busy === "nearby" ? <Spinner label="Searching places" /> : "Find places"}</button>
             </div>
             <p className="small muted">Each lookup starts a live web search for newer local leads using only a named area, never raw coordinates. Mapped listings require a fresh fix within ±100 m; a coarser fix up to ±5 km runs area-only web research without mapped distances. Up to 3 source pages may be read. Provider quotas or extraction costs may apply; limited to 10 research searches per hour.</p>
-            {nearbyProvider === "google_places" ? (
-              <Notice tone="warn">Google Places is used for the closest 1 km when explicitly enabled and may incur charges. Geoapify and eligible LocationIQ providers can search the selected radius; TomTom is only used beyond 1 km and never supplies the closest listings. Every new lookup requests fresh provider results; Google listings link to Google Maps.</Notice>
-            ) : nearbyProvider === "unconfigured" ? (
-              <Notice tone="warn">No close-range places provider is configured. Add a Geoapify key or explicitly enable Google Places on the server. TomTom alone can only contribute to searches wider than 1 km.</Notice>
-            ) : (
-              <p className="small muted">Geoapify and eligible LocationIQ sources can search your selected radius. TomTom is only used beyond 1 km and its closer results are excluded. If Google Places is explicitly enabled, it checks the closest 1 km and may incur charges. Results are grouped by distance and show their source; provider coverage can still be incomplete.</p>
-            )}
-            {locationIqNearbyDisabled && <Notice tone="warn">LocationIQ is configured for reverse geocoding, but its Nearby/POI service is not enabled. Its published Free plan does not list Nearby access; it will stay out of place searches unless your account confirms entitlement and `LOCATIONIQ_NEARBY_ENABLED=true` is set on the server.</Notice>}
-            <p className="small muted">Searches need a fresh fix accurate to ±100 m or better. Results stay within your chosen radius and prioritize up to 14 listings within 1 km plus up to 6 farther listings; unused farther slots go to closer results. These are mapped businesses and places—not detection of every physical object—and real places may be missing from provider data.</p>
+            <p className="small muted">Map results use third-party data and may incur usage charges. Searches need a fresh fix accurate to ±100 m or better. Results stay within your chosen radius and prioritize up to 14 listings within 1 km plus up to 6 farther listings; unused farther slots go to closer results. These are mapped businesses and places—not detection of every physical object—and real places may be missing from map data.</p>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; distance-verified map search needs {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places can still use a fresh fix up to {formatDistance(MAX_WEB_AREA_SEARCH_ACCURACY_METERS)} for named-area web research only.</p>}
-            {nearby?.unavailableProviders?.length ? (
-              <Notice tone="warn">Some data sources did not respond: {nearby.unavailableProviders.map(providerLabel).join(", ")}. The results below are partial.</Notice>
+            {nearby?.hasUnavailableSources ? (
+              <Notice tone="warn">Some data sources were unavailable; the results below may be incomplete.</Notice>
             ) : null}
-            {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were returned by {(nearby.providers ?? [{ id: nearby.provider ?? "unknown" }]).map(({ id }) => providerLabel(id)).join(", ")} within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
+            {nearby && (nearby.results.length === 0 ? <p className="muted">No mapped {nearby.category.toLowerCase()} listings were found within {formatDistance(nearby.radiusMeters)}. This does not prove that no such places exist.</p> : (
               <>
                 {[
                   {
@@ -840,7 +770,6 @@ export default function NearbyPage() {
                           <div><strong>{p.name}</strong> <span className="muted small">{formatDistance(p.distanceMeters)}</span></div>
                           <div className="small muted">{p.category}</div>
                           <div className="small muted">{[p.address, p.openingHours, p.phone].filter(Boolean).join(" · ")}</div>
-                          <div className="small muted">Mapped by {(p.providers ?? (p.provider ? [p.provider] : [nearby.provider ?? "unknown"])).map(providerLabel).join(", ")}</div>
                           <div className="row small">
                             <a href={p.directionsUrl} target="_blank" rel="noopener noreferrer"><Navigation size={13} /> Directions</a>
                             <a href={p.googleMapsUri ?? p.openStreetMapUrl ?? p.directionsUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Map</a>
@@ -853,9 +782,9 @@ export default function NearbyPage() {
                 ))}
               </>
             ))}
-            {nearby && (nearby.providers?.length
-              ? <div className="row small wrap">{nearby.providers.map((source) => (
-                  <a key={source.id} href={source.attributionUrl} target="_blank" rel="noopener noreferrer">{source.attribution}</a>
+            {nearby && (nearby.attributions?.length
+              ? <div className="row small wrap">{nearby.attributions.map((source) => (
+                  <a key={source.attributionUrl} href={source.attributionUrl} target="_blank" rel="noopener noreferrer">{source.attribution}</a>
                 ))}</div>
               : <a className="small" href={nearby.attributionUrl} target="_blank" rel="noopener noreferrer">{nearby.attribution}</a>)}
             {nearby?.retrievedAt && <p className="small muted">Retrieved {new Date(nearby.retrievedAt).toLocaleString()}.</p>}
@@ -873,18 +802,17 @@ export default function NearbyPage() {
                   <Notice tone="warn">The device fix was only accurate to ±{formatDistance(Math.round(lookupCoordinates.accuracy))}; this search is area-only and may include nearby districts. No precise location or distance is implied.</Notice>
                 )}
                 {liveNearbyResearch.pageReads.attempted > 0 && (
-                  <p className="small muted">{liveNearbyResearch.pageReads.provider} read {liveNearbyResearch.pageReads.succeeded} of {liveNearbyResearch.pageReads.attempted} source pages.</p>
+                  <p className="small muted">Read {liveNearbyResearch.pageReads.succeeded} of {liveNearbyResearch.pageReads.attempted} source pages.</p>
                 )}
-                {liveNearbyResearch.partial && <Notice tone="warn">Some web-search providers were unavailable; the live findings may be incomplete.</Notice>}
+                {liveNearbyResearch.partial && <Notice tone="warn">Some sources were unavailable; the live findings may be incomplete.</Notice>}
                 {!liveNearbyResearch.sources.length
                   ? <p className="small muted">No usable live web mentions were returned for this search.</p>
                   : <ul className="places">{liveNearbyResearch.sources.map((source) => (
-                    <li key={`${source.provider}:${source.url}`}>
+                    <li key={source.url}>
                       <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
                       <span className="small muted">
-                        {source.provider ?? "Web source"}
-                        {source.pageRead ? " · page read" : " · search snippet"}
-                        {source.publishedAt ? ` · source date ${new Date(source.publishedAt).toLocaleDateString()}` : " · no source date"}
+                        {source.pageRead ? "Page read" : "Search excerpt"}
+                        {source.publishedAt ? ` · published ${new Date(source.publishedAt).toLocaleDateString()}` : ""}
                       </span>
                       <p className="small">{cleanResearchExcerpt(source.content)}</p>
                     </li>
@@ -950,7 +878,7 @@ export default function NearbyPage() {
               <DeviceLocationMap
                 location={device.coords}
                 places={nearby?.results ?? []}
-                sources={nearby?.providers ?? []}
+                sources={nearby?.mapAttributions ?? []}
                 refreshing={mapLoading}
                 onRefresh={() => void refreshMapLocation()}
                 onLocationConfirm={(lat, lng, plusCode) => device.confirmLocation(lat, lng, plusCode)}

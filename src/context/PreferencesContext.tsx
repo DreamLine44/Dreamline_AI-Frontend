@@ -10,7 +10,6 @@ export interface Prefs {
   accent: Accent;
   textSize: TextSize;
   enterToSend: boolean;   // true: Enter sends. false: Ctrl/Cmd+Enter sends.
-  showModel: boolean;     // show which model answered under each reply
   reduceMotion: boolean;
   sidebarCollapsed: boolean;
   density: Density;          // spacing between messages
@@ -31,7 +30,6 @@ export const DEFAULT_PREFS: Prefs = {
   accent: "indigo",
   textSize: "md",
   enterToSend: true,
-  showModel: false,
   reduceMotion: false,
   sidebarCollapsed: false,
   density: "comfortable",
@@ -57,6 +55,7 @@ function read(): Prefs {
       const savedPrefs = JSON.parse(raw) as Partial<Prefs> & Record<string, unknown>;
       delete savedPrefs.localContinuousVoice;
       delete savedPrefs.voiceConversationEnabled;
+      delete savedPrefs.showModel;
       return {
         ...DEFAULT_PREFS,
         ...savedPrefs,

@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Archive, Check, Database, Info, KeyRound, LogOut, MessageSquare, Monitor, Moon, Palette, RotateCcw, Sun, Trash2, User, Volume2 } from "lucide-react";
-import { API_BASE } from "../lib/api";
 import { STATUS_LABEL, useServiceStatus } from "../lib/useServiceStatus";
 import { useAuth } from "../context/AuthContext";
 import { useChats } from "../context/ChatsContext";
@@ -29,11 +28,11 @@ const SIZES: { id: TextSize; label: string }[] = [{ id: "sm", label: "Small" }, 
 
 const DENSITIES: { id: Density; label: string }[] = [{ id: "comfortable", label: "Comfortable" }, { id: "compact", label: "Compact" }];
 
-function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+function Row({ title, hint, children, controlClassName }: { title: string; hint?: string; children: ReactNode; controlClassName?: string }) {
   return (
     <div className="setting-row">
       <div className="setting-text"><strong>{title}</strong>{hint && <small className="muted">{hint}</small>}</div>
-      <div className="setting-control">{children}</div>
+      <div className={`setting-control${controlClassName ? ` ${controlClassName}` : ""}`}>{children}</div>
     </div>
   );
 }
@@ -222,30 +221,36 @@ export default function Settings() {
           {tab === "account" && (
             <section className="panel">
               <h2>Account</h2>
-              <div className="account-card">
-                <span className="avatar lg" aria-hidden>{user?.displayName.slice(0, 1).toUpperCase()}</span>
-                <div><strong>{user?.displayName}</strong><div className="muted">{user?.email}</div></div>
-              </div>
-              <dl className="kv">
-                <div><dt>Member since</dt><dd>{user && new Date(user.createdAt).toLocaleDateString(undefined, { dateStyle: "long" })}</dd></div>
-              </dl>
-              <p className="small muted">For security, sessions last 15 minutes. If one expires you’ll be asked to sign in again.</p>
-              <div><button className="btn" onClick={signOut}><LogOut size={18} /> Sign out</button></div>
-              <Row title="Change password" hint="Changing your password immediately revokes existing sessions.">
-                <div className="row wrap">
-                  <input className="input" type="password" placeholder="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
-                  <input className="input" type="password" placeholder="New password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" />
-                  <input className="input" type="password" placeholder="Confirm new password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" />
-                  <button className="btn" onClick={() => void updatePassword()} disabled={securityBusy}>
-                    {securityBusy ? <Spinner /> : <><KeyRound size={16} /> Change</>}
-                  </button>
+              <section className="settings-group" aria-labelledby="account-profile-heading">
+                <h3 id="account-profile-heading">Profile</h3>
+                <div className="account-card">
+                  <span className="avatar lg" aria-hidden>{user?.displayName.slice(0, 1).toUpperCase()}</span>
+                  <div><strong>{user?.displayName}</strong><div className="muted">{user?.email}</div></div>
                 </div>
-              </Row>
-              <Row title="Delete account" hint="Permanently deletes this account and all server-side conversations, memories, research tasks and usage records.">
-                <button className="btn danger-outline" onClick={() => setConfirmAccountDelete(true)} disabled={securityBusy}>
-                  <Trash2 size={16} /> Delete account
-                </button>
-              </Row>
+                <dl className="kv">
+                  <div><dt>Member since</dt><dd>{user && new Date(user.createdAt).toLocaleDateString(undefined, { dateStyle: "long" })}</dd></div>
+                </dl>
+                <button className="btn" onClick={signOut}><LogOut size={18} /> Sign out</button>
+              </section>
+              <section className="settings-group" aria-labelledby="account-security-heading">
+                <h3 id="account-security-heading">Security</h3>
+                <p className="small muted">Sessions last 15 minutes. Changing your password revokes existing sessions.</p>
+                <Row title="Change password" controlClassName="settings-password-control">
+                  <div className="settings-password-fields">
+                    <input className="input" type="password" aria-label="Current password" placeholder="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
+                    <input className="input" type="password" aria-label="New password" placeholder="New password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" />
+                    <input className="input" type="password" aria-label="Confirm new password" placeholder="Confirm new password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" />
+                    <button className="btn" onClick={() => void updatePassword()} disabled={securityBusy}>
+                      {securityBusy ? <Spinner /> : <><KeyRound size={16} /> Change</>}
+                    </button>
+                  </div>
+                </Row>
+                <Row title="Delete account" hint="Permanently deletes this account and all server-side conversations, memories, research tasks and usage records.">
+                  <button className="btn danger-outline" onClick={() => setConfirmAccountDelete(true)} disabled={securityBusy}>
+                    <Trash2 size={16} /> Delete account
+                  </button>
+                </Row>
+              </section>
             </section>
           )}
 
@@ -296,9 +301,6 @@ export default function Settings() {
               <Row title="Starter suggestions" hint="Show example prompts at the start of a new chat.">
                 <Switch label="Starter suggestions" checked={prefs.showSuggestions} onChange={(v) => set({ showSuggestions: v })} />
               </Row>
-              <Row title="Show model name" hint="Display which AI model wrote each reply.">
-                <Switch label="Show model name" checked={prefs.showModel} onChange={(v) => set({ showModel: v })} />
-              </Row>
               <h3>Voice</h3>
               <Row title="Recognition and reply language" hint="English and Spanish are supported; the assistant replies in the selected language.">
                 <select className="select sm" aria-label="Speech language" value={prefs.voiceLanguage}
@@ -309,7 +311,7 @@ export default function Settings() {
               </Row>
               <Row title="Speech recognition processing" hint={prefs.recognitionMode === "local"
                 ? localSpeechAvailability === "unsupported"
-                  ? "This browser does not support on-device recognition. Switch to Browser service to try voice here; its provider may process audio remotely. There is no automatic fallback."
+                  ? "This browser does not support on-device recognition. Switch to Browser service to try voice here; browser speech recognition may process audio remotely. There is no automatic fallback."
                   : "Requires a supported browser and an installed on-device language pack; no remote fallback is used."
                 : "Browser speech services may send audio to the browser vendor for recognition."}>
                 <select className="select sm" aria-label="Speech recognition processing" value={prefs.recognitionMode}
@@ -338,7 +340,7 @@ export default function Settings() {
                 <Switch label="Send dictated speech automatically" checked={prefs.autoSendVoice}
                   onChange={(value) => set({ autoSendVoice: value })} />
               </Row>
-              <Row title="Voice conversation" hint="Uses device/browser speech recognition and speech playback; it does not require OpenAI Realtime. Browser recognition may process audio remotely. Assistant answers use the server-selected AI model, whose availability and usage limits depend on server configuration.">
+              <Row title="Voice conversation" hint="Uses speech recognition and playback from your device or browser. Browser recognition may process audio remotely. AI replies may be subject to usage limits.">
                 <span className="small">Uses speech settings</span>
               </Row>
               <Row title="Interrupt speech when I speak" hint="Uses a local Web Audio volume detector only while a reply is being spoken; echo cancellation/noise suppression depend on your browser and microphone.">
@@ -371,10 +373,10 @@ export default function Settings() {
               <Row title="Test speech playback">
                 <button className="btn" onClick={testVoice}><Volume2 size={16} /> Test voice</button>
               </Row>
-              <Row title="Wake phrase activation" hint="“Hey DreamLine” is unavailable: this web app has no bundled local wake-word model. Microphone capture stays off until you start it.">
+              <Row title="Wake phrase activation" hint="Wake phrase activation is currently unavailable. Microphone capture stays off until you start a voice conversation.">
                 <button className="btn" disabled title="No local wake-word engine is installed">Unavailable</button>
               </Row>
-              <p className="small muted">On-device recognition is used only when the browser exposes `processLocally` and reports the selected language pack as ready; selecting it never falls back to a remote service. Installing a pack downloads browser-provided model data. Native iOS/Android speech frameworks are not part of this web app.</p>
+              <p className="small muted">On-device recognition is used only when your browser supports the selected language pack; selecting it never falls back to a remote service. Installing a pack downloads language data for this device. Availability may differ between the web app and native app.</p>
             </section>
           )}
 
@@ -405,7 +407,6 @@ export default function Settings() {
               <p><span className={`dot ${status === "ready" ? "ready" : status === "checking" ? "checking" : status === "not_ready" ? "not_ready" : "offline"}`} aria-hidden /> {STATUS_LABEL[status]}{" "}
                 <button className="link" onClick={() => void recheck()}>Check again</button></p>
               <dl className="kv">
-                <div><dt>API address</dt><dd>{API_BASE}</dd></div>
                 <div><dt>App</dt><dd>DreamLine AI web</dd></div>
               </dl>
               <p className="small muted">Shortcuts: Ctrl/Cmd+K searches chats. Enter sends (or Ctrl/Cmd+Enter, if you changed it). Shift+Enter adds a new line. Paste or drop files into the chat to attach them.</p>

@@ -4,8 +4,8 @@ import { api, websocketUrl } from "../lib/api";
 import workletModuleUrl from "../lib/pcm-capture-worklet.js?url&no-inline";
 import type { VoiceLanguage } from "../context/PreferencesContext";
 
-type LiveStatus = "connecting" | "listening" | "thinking" | "speaking" | "ending" | "unavailable";
-type TranscriptSegment = { text: string; start: number; end: number };
+type LiveStatus = "connecting" | "listening" | "thinking" | "using_tool" | "speaking" | "interrupted" | "reconnecting" | "ending" | "unavailable";
+type SpeechLanguage = "en" | "es";
 
 export interface LiveVoiceCallHandle {
   start: () => void;
@@ -13,32 +13,58 @@ export interface LiveVoiceCallHandle {
 
 interface LiveVoiceCallProps {
   open: boolean;
-  enabled: boolean;
   language: VoiceLanguage;
   onClose: () => void;
-  onDelegation: (transcript: string, delegationId: string, sendResult: (content: string) => void) => void;
+  onDelegation: (
+    transcript: string,
+    callId: string,
+    sendResult: (content: string) => void,
+    sendProgress: (text: string, final: boolean) => void
+  ) => void;
+  onInterrupt: () => void;
 }
 
 const STATUS_TEXT: Record<LiveStatus, string> = {
   connecting: "Connecting securely",
   listening: "Listening",
   thinking: "DreamLine is thinking",
+  using_tool: "DreamLine is using a tool",
   speaking: "Speaking",
+  interrupted: "Interrupted",
+  reconnecting: "Reconnecting",
   ending: "Ending session",
   unavailable: "Voice needs attention"
 };
 const WORKLET_URL = workletModuleUrl;
 const MAX_CLIENT_AUDIO_BUFFERED_BYTES = 256 * 1024;
+const MAX_RECONNECT_ATTEMPTS = 3;
+const TOOL_NAME = "dreamline_assistant";
+const SESSION_INSTRUCTIONS = `You are DreamLine's local voice interface. Never answer from your own knowledge. For every user utterance, call the ${TOOL_NAME} function with the user's full request, including follow-up references and corrections. Do not speak while waiting for the function. When its result arrives, speak that result faithfully and briefly without adding facts.`;
 
 function decodePcm(base64: string): Int16Array {
   const binary = atob(base64);
+  if (binary.length % 2 !== 0) throw new Error("Odd-length PCM audio.");
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+  return new Int16Array(bytes.buffer);
+}
+
+function microphoneErrorMessage(error: unknown): string {
+  const name = error instanceof DOMException ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Microphone access was denied. Allow it in your browser or device settings, then try again.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone was found. Connect a microphone and try again.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "The microphone is busy or unavailable. Close other apps using it and try again.";
+  }
+  return error instanceof Error ? error.message : "Could not start microphone capture.";
 }
 
 export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function LiveVoiceCall(
-  { open, enabled, language, onClose, onDelegation },
+  { open, language, onClose, onDelegation, onInterrupt },
   ref
 ) {
   const [status, setStatus] = useState<LiveStatus>("connecting");
@@ -51,17 +77,23 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
   const streamRef = useRef<MediaStream | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const connectTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const stableTimerRef = useRef<number | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const workletRef = useRef<AudioWorkletNode | null>(null);
   const playbackRef = useRef(new Set<AudioBufferSourceNode>());
   const nextPlaybackTimeRef = useRef(0);
-  const transcriptRef = useRef<TranscriptSegment[]>([]);
-  const consumedTranscriptEndRef = useRef(0);
-  const pendingDelegationsRef = useRef(new Map<string, number>());
+  const pendingCallsRef = useRef(new Set<string>());
+  const speechProgressRef = useRef(new Map<string, { received: string; buffer: string }>());
+  const speechQueueRef = useRef<string[]>([]);
+  const speechBusyRef = useRef(false);
   const startedRef = useRef(false);
   const stoppedRef = useRef(false);
+  const reconnectAttemptsRef = useRef(0);
+  const captureReadyRef = useRef(false);
 
-  useImperativeHandle(ref, () => ({ start }), [enabled, language, onClose]);
+  useImperativeHandle(ref, () => ({ start }), [language, onClose, onDelegation, onInterrupt]);
 
   useEffect(() => {
     if (!open) return;
@@ -84,53 +116,71 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
 
   useEffect(() => () => cleanup(), []);
 
+  useEffect(() => {
+    const resumeAudio = () => {
+      if (document.visibilityState === "visible" && contextRef.current?.state === "suspended") {
+        void contextRef.current.resume().catch(() => {
+          setError("Audio playback was paused by the device. Tap the voice controls to resume audio.");
+        });
+      }
+    };
+    document.addEventListener("visibilitychange", resumeAudio);
+    return () => document.removeEventListener("visibilitychange", resumeAudio);
+  }, []);
+
   function start() {
     if (socketRef.current || streamRef.current) return;
     stoppedRef.current = false;
     startedRef.current = false;
+    mutedRef.current = false;
+    reconnectAttemptsRef.current = 0;
+    captureReadyRef.current = false;
+    setMuted(false);
     setError(null);
     setCaption("");
     setReplyCaption("");
     setStatus("connecting");
-    setMuted(false);
-    if (!enabled) {
-      setError("Real-time voice is not configured. Add OPENAI_LIVE_API_KEY to the backend environment, then restart the server.");
-      setStatus("unavailable");
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") {
-      setError("This browser does not support live microphone audio. Try a current browser over HTTPS.");
+
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setError("Live microphone audio requires HTTPS or localhost and a browser with microphone support.");
       setStatus("unavailable");
       return;
     }
 
-    const context = new AudioContext();
+    const AudioContextConstructor = window.AudioContext
+      ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextConstructor) {
+      setError("This browser cannot play real-time audio. Try a current version of Safari, Chrome, or Firefox.");
+      setStatus("unavailable");
+      return;
+    }
+
+    const context = new AudioContextConstructor();
     contextRef.current = context;
-    void context.resume().catch(() => undefined);
-    let streamPromise: Promise<MediaStream>;
-    try {
-      streamPromise = navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      });
-    } catch (startError) {
-      context.close().catch(() => undefined);
-      contextRef.current = null;
-      setError(startError instanceof Error ? startError.message : "Could not start microphone capture.");
-      setStatus("unavailable");
-      return;
-    }
-    void connect(streamPromise, context);
-  }
+    void context.resume().catch(() => {
+      setError("Tap the voice control again to allow audio playback on this device.");
+    });
 
-  async function connect(streamPromise: Promise<MediaStream>, context: AudioContext) {
-    let stream: MediaStream;
-    try {
-      stream = await streamPromise;
+    void navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    }).then((stream) => {
       if (stoppedRef.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
       streamRef.current = stream;
+      return connect(stream, context);
+    }).catch((captureError: unknown) => {
+      if (stoppedRef.current) return;
+      setError(microphoneErrorMessage(captureError));
+      setStatus("unavailable");
+      cleanupMedia();
+    });
+  }
+
+  async function connect(stream: MediaStream, context: AudioContext) {
+    if (stoppedRef.current) return;
+    try {
       const session = await api<{ ticket: string }>("/voice/session", {
         method: "POST",
         body: { language }
@@ -144,10 +194,14 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       socketRef.current = socket;
       socket.onopen = () => {
         if (stoppedRef.current) {
-          socket.send(JSON.stringify({ type: "session.close" }));
+          socket.close();
           return;
         }
         setStatus("connecting");
+        if (connectTimerRef.current !== null) window.clearTimeout(connectTimerRef.current);
+        connectTimerRef.current = window.setTimeout(() => {
+          if (socketRef.current === socket && !captureReadyRef.current) socket.close(4000, "Session setup timed out");
+        }, 20_000);
       };
       socket.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer) return;
@@ -157,112 +211,202 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         } catch {
           setError("The live voice service sent an invalid response.");
           setStatus("unavailable");
+          cleanup();
           return;
         }
         handleEvent(payload, socket, context, stream);
       };
       socket.onerror = () => {
-        if (!stoppedRef.current) {
-          setError("The live voice connection failed. Check the backend configuration and your network.");
-          setStatus("unavailable");
-        }
+        if (!stoppedRef.current) setStatus("reconnecting");
       };
       socket.onclose = () => {
-        if (!stoppedRef.current) {
-          setError("The live voice connection ended. Start a new call to continue.");
-          setStatus("unavailable");
-        }
-        cleanup();
+        if (socketRef.current !== socket) return;
+        socketRef.current = null;
+        captureReadyRef.current = false;
+        if (connectTimerRef.current !== null) window.clearTimeout(connectTimerRef.current);
+        connectTimerRef.current = null;
+        if (stableTimerRef.current !== null) window.clearTimeout(stableTimerRef.current);
+        stableTimerRef.current = null;
+        if (!stoppedRef.current) scheduleReconnect(stream, context);
       };
     } catch (connectError) {
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
       if (!stoppedRef.current) {
-        setError(connectError instanceof Error ? connectError.message : "Could not connect to live voice.");
+        setError(connectError instanceof Error ? connectError.message : "Could not connect to the self-hosted voice service.");
         setStatus("unavailable");
+        cleanupMedia();
       }
-      context.close().catch(() => undefined);
-      contextRef.current = null;
     }
   }
 
-  function handleEvent(
-    event: Record<string, unknown>,
-    socket: WebSocket,
-    context: AudioContext,
-    stream: MediaStream
-  ) {
-    if (stoppedRef.current && event.type !== "session.closed") return;
+  function scheduleReconnect(stream: MediaStream, context: AudioContext) {
+    if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+    if (reconnectAttemptsRef.current >= MAX_RECONNECT_ATTEMPTS) {
+      setError("The voice connection could not be restored. Check the network and local voice-service health, then try again.");
+      setStatus("unavailable");
+      cleanupMedia();
+      return;
+    }
+    const delay = 500 * (2 ** reconnectAttemptsRef.current);
+    reconnectAttemptsRef.current += 1;
+    setError(`Connection lost. Reconnecting (${reconnectAttemptsRef.current}/${MAX_RECONNECT_ATTEMPTS})…`);
+    setStatus("reconnecting");
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      void connect(stream, context);
+    }, delay);
+  }
+
+  function handleEvent(event: Record<string, unknown>, socket: WebSocket, context: AudioContext, stream: MediaStream) {
+    if (socket !== socketRef.current || stoppedRef.current) return;
     if (event.type === "app.ready") {
-      startedRef.current = true;
+      setStatus("connecting");
+      return;
+    }
+    if (event.type === "session.created") {
+      const speechLanguage: SpeechLanguage = language === "es-ES" ? "es" : "en";
+      socket.send(JSON.stringify({
+        type: "session.update",
+        session: {
+          type: "realtime",
+          instructions: SESSION_INSTRUCTIONS,
+          tools: [{
+            type: "function",
+            name: TOOL_NAME,
+            description: "Send the user's complete spoken request to DreamLine's authenticated assistant, which has access to conversation history, memory, web research, and supported tools.",
+            parameters: {
+              type: "object",
+              properties: { query: { type: "string", description: "The complete user request, including relevant conversation references." } },
+              required: ["query"],
+              additionalProperties: false
+            }
+          }],
+          tool_choice: "required",
+          audio: {
+            input: {
+              format: { type: "audio/pcm", rate: 24_000 },
+              turn_detection: { type: "server_vad", interrupt_response: true }
+            },
+            output: { format: { type: "audio/pcm", rate: 24_000 } }
+          },
+          transcription: { language: speechLanguage }
+        }
+      }));
+      return;
+    }
+    if (event.type === "session.updated") {
+      if (connectTimerRef.current !== null) window.clearTimeout(connectTimerRef.current);
+      connectTimerRef.current = null;
+      if (stableTimerRef.current !== null) window.clearTimeout(stableTimerRef.current);
+      stableTimerRef.current = window.setTimeout(() => {
+        reconnectAttemptsRef.current = 0;
+        stableTimerRef.current = null;
+      }, 30_000);
+      setError(null);
       setStatus("listening");
-      void startCapture(stream, context, socket);
+      void startCapture(stream, context);
       return;
     }
     if (event.type === "app.error") {
       setError(typeof event.message === "string" ? event.message : "The live voice session failed.");
       setStatus("unavailable");
+      cleanup();
       return;
     }
-    if (event.type === "session.input_transcript.delta" && typeof event.delta === "string") {
-      const text = event.delta;
-      const start = typeof event.start_ms === "number" ? event.start_ms : Date.now();
-      const end = typeof event.end_ms === "number" ? event.end_ms : start;
-      transcriptRef.current.push({ text, start, end });
-      if (transcriptRef.current.length > 200) transcriptRef.current.splice(0, transcriptRef.current.length - 200);
-      setCaption((current) => `${current}${text}`.slice(-800));
-      resolvePendingDelegations(socket);
+    if (event.type === "conversation.item.input_audio_transcription.delta" && typeof event.delta === "string") {
+      setCaption((current) => `${current}${event.delta as string}`.slice(-800));
+      setStatus("listening");
       return;
     }
-    if (event.type === "session.delegation.created") {
-      const delegation = event.delegation as { id?: string; target?: string } | undefined;
-      if (delegation?.target !== "client" || typeof delegation.id !== "string") return;
-      const delegationId = delegation.id;
+    if (event.type === "conversation.item.input_audio_transcription.completed" && typeof event.transcript === "string") {
+      setCaption(event.transcript.slice(-800));
       setStatus("thinking");
-      const offset = typeof event.offset_ms === "number" ? event.offset_ms : Number.POSITIVE_INFINITY;
-      pendingDelegationsRef.current.set(delegationId, offset);
-      window.setTimeout(() => {
-        if (pendingDelegationsRef.current.has(delegationId)) {
-          dispatchDelegation(delegationId, offset, socket);
-        }
-      }, 350);
       return;
     }
-    if (event.type === "session.output_transcript.delta" && typeof event.delta === "string") {
+    if (event.type === "input_audio_buffer.speech_started") {
+      stopPlayback();
+      pendingCallsRef.current.clear();
+      speechProgressRef.current.clear();
+      speechQueueRef.current = [];
+      speechBusyRef.current = false;
+      setReplyCaption("");
+      setCaption("");
+      setStatus("interrupted");
+      onInterrupt();
+      return;
+    }
+    if (event.type === "input_audio_buffer.speech_stopped") {
+      setStatus("thinking");
+      return;
+    }
+    if (event.type === "response.function_call_arguments.done") {
+      if (event.name !== TOOL_NAME || typeof event.call_id !== "string" || typeof event.arguments !== "string") {
+        setError("The voice service returned an unsupported tool call.");
+        setStatus("unavailable");
+        return;
+      }
+      let argumentsObject: { query?: unknown };
+      try {
+        argumentsObject = JSON.parse(event.arguments) as { query?: unknown };
+      } catch {
+        setError("The voice service could not parse the spoken request.");
+        setStatus("unavailable");
+        return;
+      }
+      const transcript = typeof argumentsObject.query === "string" ? argumentsObject.query.trim() : "";
+      if (!transcript) {
+        setError("The voice service did not return a transcript. Please say that again.");
+        setStatus("listening");
+        return;
+      }
+      const callId = event.call_id;
+      pendingCallsRef.current.add(callId);
+      speechProgressRef.current.set(callId, { received: "", buffer: "" });
+      setCaption(transcript.slice(-800));
+      setStatus("using_tool");
+      onDelegation(
+        transcript,
+        callId,
+        (content) => sendDelegationResult(socket, callId, content),
+        (text, final) => sendSpeechProgress(socket, callId, text, final)
+      );
+      return;
+    }
+    if (event.type === "response.output_audio_transcript.delta" && typeof event.delta === "string") {
       setReplyCaption((current) => `${current}${event.delta as string}`.slice(-800));
       setStatus("speaking");
       return;
     }
-    if (event.type === "session.input_audio.speech_started" || event.type === "session.response.cancelled") {
-      stopPlayback();
-      setReplyCaption("");
-      setStatus("listening");
-      return;
-    }
-    if (event.type === "session.output_audio.delta" && typeof event.delta === "string") {
+    if (event.type === "response.output_audio.delta" && typeof event.delta === "string") {
       queuePlayback(event.delta, context);
       return;
     }
-    if (event.type === "session.output_audio.done" || event.type === "session.output_transcript.done") {
-      if (!playbackRef.current.size) setStatus(pendingDelegationsRef.current.size ? "thinking" : "listening");
-      return;
-    }
-    if (event.type === "session.closed") {
-      cleanup();
-      onClose();
+    if (event.type === "response.done") {
+      const response = event.response as { status?: string } | undefined;
+      if (speechBusyRef.current) {
+        speechBusyRef.current = false;
+        pumpSpeechQueue(socket);
+      }
+      if (response?.status === "cancelled") setStatus("interrupted");
+      else if (!playbackRef.current.size && !speechBusyRef.current) {
+        setStatus(pendingCallsRef.current.size ? "using_tool" : "listening");
+      }
       return;
     }
     if (event.type === "error") {
-      setError("The live voice provider reported an error. End this call and try again.");
+      setError("The voice conversation could not be completed. Please try again.");
       setStatus("unavailable");
+      cleanup();
     }
   }
 
-  async function startCapture(stream: MediaStream, context: AudioContext, socket: WebSocket) {
-    if (workletRef.current || stoppedRef.current) return;
+  async function startCapture(stream: MediaStream, context: AudioContext) {
+    if (workletRef.current || stoppedRef.current) {
+      captureReadyRef.current = true;
+      return;
+    }
     try {
       await context.audioWorklet.addModule(WORKLET_URL);
-      if (stoppedRef.current || socket.readyState !== WebSocket.OPEN) return;
+      if (stoppedRef.current || socketRef.current?.readyState !== WebSocket.OPEN) return;
       const source = context.createMediaStreamSource(stream);
       const worklet = new AudioWorkletNode(context, "dreamline-pcm-capture", {
         numberOfInputs: 1,
@@ -272,7 +416,8 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         channelCountMode: "explicit"
       });
       worklet.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-        if (!mutedRef.current && socket.readyState === WebSocket.OPEN && startedRef.current) {
+        const socket = socketRef.current;
+        if (!mutedRef.current && captureReadyRef.current && socket?.readyState === WebSocket.OPEN && startedRef.current) {
           if (socket.bufferedAmount > MAX_CLIENT_AUDIO_BUFFERED_BYTES) {
             setError("The live audio connection is too slow. End the call and check your network.");
             setStatus("unavailable");
@@ -286,9 +431,12 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       worklet.connect(context.destination);
       sourceRef.current = source;
       workletRef.current = worklet;
+      captureReadyRef.current = true;
+      startedRef.current = true;
     } catch (captureError) {
       setError(captureError instanceof Error ? captureError.message : "Could not start live audio capture.");
       setStatus("unavailable");
+      cleanup();
     }
   }
 
@@ -298,7 +446,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     try {
       pcm = decodePcm(base64);
     } catch {
-      setError("The live voice service returned invalid audio.");
+      setError("The local voice service returned invalid audio.");
       setStatus("unavailable");
       return;
     }
@@ -316,57 +464,116 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       playbackRef.current.delete(source);
       source.disconnect();
       if (!playbackRef.current.size && status !== "unavailable") {
-        setStatus(pendingDelegationsRef.current.size ? "thinking" : "listening");
+        setStatus(speechBusyRef.current || speechQueueRef.current.length
+          ? "thinking"
+          : pendingCallsRef.current.size
+            ? "using_tool"
+            : "listening");
       }
     };
     source.start(startAt);
     setStatus("speaking");
   }
 
-  function dispatchDelegation(delegationId: string, offset: number, socket: WebSocket) {
-    if (!pendingDelegationsRef.current.has(delegationId)) return;
-    pendingDelegationsRef.current.delete(delegationId);
-    const segments = transcriptRef.current
-      .filter((segment) => segment.end > consumedTranscriptEndRef.current && segment.end <= offset + 150)
-      .sort((left, right) => left.start - right.start);
-    const selected = segments.length
-      ? segments
-      : transcriptRef.current.filter((segment) => segment.end > consumedTranscriptEndRef.current);
-    const transcript = selected.map((segment) => segment.text).join("").trim();
-    if (selected.length) consumedTranscriptEndRef.current = Math.max(...selected.map((segment) => segment.end));
-    transcriptRef.current = transcriptRef.current.filter((segment) => segment.end > consumedTranscriptEndRef.current);
-    setCaption("");
-    if (!transcript) {
-      sendDelegationResult(socket, delegationId, "I couldn't make out that sentence. Please say it again.");
-      return;
-    }
-    onDelegation(transcript, delegationId, (content) => sendDelegationResult(socket, delegationId, content));
-  }
-
-  function resolvePendingDelegations(socket: WebSocket) {
-    for (const [delegationId, offset] of pendingDelegationsRef.current) {
-      if (transcriptRef.current.some((segment) => segment.end <= offset + 150)) {
-        dispatchDelegation(delegationId, offset, socket);
+  function sendDelegationResult(socket: WebSocket, callId: string, content: string) {
+    if (!pendingCallsRef.current.has(callId) || socket.readyState !== WebSocket.OPEN || stoppedRef.current) return;
+    pendingCallsRef.current.delete(callId);
+    try {
+      const progress = speechProgressRef.current.get(callId);
+      if (progress?.buffer.trim()) {
+        enqueueSpeech(socket, progress.buffer.trim());
+      } else if (!progress && content.trim()) {
+        enqueueSpeech(socket, content.trim());
       }
+      speechProgressRef.current.delete(callId);
+      socket.send(JSON.stringify({
+        type: "conversation.item.create",
+        item: {
+          type: "function_call_output",
+          call_id: callId,
+          output: content.trim().slice(0, 8_000) || "I couldn't complete that response. Please try asking again."
+        }
+      }));
+      setStatus(speechBusyRef.current || speechQueueRef.current.length ? "thinking" : "listening");
+    } catch {
+      setError("The DreamLine response could not be returned to the local voice service.");
+      setStatus("unavailable");
     }
   }
 
-  function sendDelegationResult(socket: WebSocket, delegationId: string, content: string) {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({
-      type: "session.commentary.append",
-      delegation_id: delegationId,
-      content: content.slice(0, 2_000)
-    }));
+  function sendSpeechProgress(socket: WebSocket, callId: string, text: string, final: boolean) {
+    if (!pendingCallsRef.current.has(callId) || socket.readyState !== WebSocket.OPEN || stoppedRef.current) return;
+    let progress = speechProgressRef.current.get(callId);
+    if (!progress) {
+      progress = { received: "", buffer: "" };
+      speechProgressRef.current.set(callId, progress);
+    }
+    if (text.startsWith(progress.received)) {
+      progress.buffer += text.slice(progress.received.length);
+      progress.received = text;
+    }
+
+    let consumed = 0;
+    const boundary = /[.!?。！？](?:\s+|$)/gu;
+    for (const match of progress.buffer.matchAll(boundary)) {
+      const end = (match.index ?? 0) + match[0].length;
+      const sentence = progress.buffer.slice(consumed, end).trim();
+      if (sentence) enqueueSpeech(socket, sentence);
+      consumed = end;
+    }
+    if (consumed) progress.buffer = progress.buffer.slice(consumed);
+    if (final && progress.buffer.trim()) {
+      enqueueSpeech(socket, progress.buffer.trim());
+      progress.buffer = "";
+    }
+  }
+
+  function enqueueSpeech(socket: WebSocket, text: string) {
+    const spoken = text.trim();
+    if (!spoken || socket.readyState !== WebSocket.OPEN || stoppedRef.current) return;
+    speechQueueRef.current.push(spoken);
+    pumpSpeechQueue(socket);
+  }
+
+  function pumpSpeechQueue(socket: WebSocket) {
+    if (speechBusyRef.current || !speechQueueRef.current.length || socket.readyState !== WebSocket.OPEN || stoppedRef.current) return;
+    const text = speechQueueRef.current.shift();
+    if (!text) return;
+    speechBusyRef.current = true;
+    try {
+      socket.send(JSON.stringify({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text }]
+        }
+      }));
+      socket.send(JSON.stringify({
+        type: "response.create",
+        response: {
+          tool_choice: "none",
+          instructions: "Speak only the latest user text exactly as written. Do not add, remove, summarize, explain, or ask anything."
+        }
+      }));
+      setStatus("thinking");
+    } catch {
+      speechBusyRef.current = false;
+      setError("A streamed DreamLine sentence could not be sent to the speech service.");
+      setStatus("unavailable");
+      cleanup();
+    }
   }
 
   function toggleMute() {
-    const next = !muted;
-    setMuted(next);
+    const next = !mutedRef.current;
     mutedRef.current = next;
-    const socket = socketRef.current;
-    if (socket?.readyState === WebSocket.OPEN && startedRef.current) {
-      socket.send(JSON.stringify({ type: next ? "session.input_audio.mute" : "session.input_audio.unmute" }));
+    setMuted(next);
+    if (!next) {
+      void contextRef.current?.resume().catch(() => {
+        setError("Tap the voice controls again to resume audio on this device.");
+      });
+      setError(null);
     }
   }
 
@@ -374,27 +581,17 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     if (stoppedRef.current) return;
     stoppedRef.current = true;
     const socket = socketRef.current;
-    if (socket?.readyState === WebSocket.OPEN && startedRef.current) {
-      try {
-        socket.send(JSON.stringify({ type: "session.close" }));
-        setStatus("ending");
-        cleanupMedia();
-        closeTimerRef.current = window.setTimeout(() => {
-          cleanup();
-          onClose();
-        }, 2_000);
-        return;
-      } catch {
-        // Fall through to immediate local cleanup if the socket is already closing.
-      }
+    if (socket?.readyState === WebSocket.OPEN) {
+      try { socket.send(JSON.stringify({ type: "session.close" })); } catch { /* Local cleanup still ends the call. */ }
     }
+    setStatus("ending");
     cleanup();
     onClose();
   }
 
   function stopPlayback() {
     for (const source of playbackRef.current) {
-      try { source.stop(); } catch { /* a source can finish between events */ }
+      try { source.stop(); } catch { /* A source may finish between events. */ }
       source.disconnect();
     }
     playbackRef.current.clear();
@@ -404,8 +601,13 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
   function cleanup() {
     stoppedRef.current = true;
     startedRef.current = false;
+    captureReadyRef.current = false;
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = null;
+    if (connectTimerRef.current !== null) window.clearTimeout(connectTimerRef.current);
+    connectTimerRef.current = null;
+    if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
     socketRef.current?.close();
     socketRef.current = null;
     cleanupMedia();
@@ -422,8 +624,10 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     stopPlayback();
     contextRef.current?.close().catch(() => undefined);
     contextRef.current = null;
-    transcriptRef.current = [];
-    pendingDelegationsRef.current.clear();
+    pendingCallsRef.current.clear();
+    speechProgressRef.current.clear();
+    speechQueueRef.current = [];
+    speechBusyRef.current = false;
   }
 
   if (!open) return null;
@@ -432,7 +636,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     <div className="voice-call-backdrop" role="dialog" aria-modal="true" aria-label="DreamLine real-time voice chat">
       <div className="voice-call-top">
         <div className="voice-call-brand"><span className="voice-call-brand-mark"><AudioLines size={17} /></span><span>DreamLine voice</span></div>
-        <span className="voice-call-private">Live audio · WebSocket</span>
+        <span className="voice-call-private">Self-hosted · live audio</span>
       </div>
       <div className="voice-call-center">
         <div className={`voice-orb-shell ${status} ${muted ? "muted" : ""}`} aria-hidden="true">
@@ -442,15 +646,18 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         <h2 className="voice-call-status" aria-live="polite">{muted ? "Microphone muted" : STATUS_TEXT[status]}</h2>
         <p className="voice-call-hint">
           {status === "connecting"
-            ? "Opening a secure, full-duplex audio session."
-            : "Speak naturally. DreamLine listens and responds as the conversation continues."}
+            ? "Connecting to your self-hosted speech service."
+            : status === "reconnecting"
+              ? "Restoring the audio connection. Your chat history stays saved."
+              : "Speak naturally. DreamLine listens and responds as the conversation continues."}
         </p>
         {caption && <p className="voice-call-caption" aria-label="Your words">{caption}</p>}
         {replyCaption && <p className="voice-call-caption assistant" aria-label="DreamLine's spoken reply">{replyCaption}</p>}
         {error && <p className="voice-call-error" role="alert">{error}</p>}
+        {status === "unavailable" && <button className="btn sm" onClick={start}>Try again</button>}
       </div>
       <div className="voice-call-controls">
-        <button className={`voice-call-action ${muted ? "muted" : ""}`} onClick={toggleMute}
+        <button className={`voice-call-action ${muted ? "muted" : ""}`} onClick={toggleMute} disabled={status === "unavailable"}
           aria-label={muted ? "Unmute microphone" : "Mute microphone"} aria-pressed={muted}>
           <span className="voice-call-control-icon">{muted ? <MicOff size={23} /> : <Mic size={23} />}</span>
           <span>{muted ? "Unmute" : "Mute"}</span>
@@ -461,7 +668,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         </button>
       </div>
       <p className="voice-call-footnote">
-        Microphone audio is streamed to DreamLine's server and OpenAI for live transcription and speech. Your delegated request and reply are also saved in this chat.
+        Microphone audio is sent to DreamLine for voice processing. Replies use this chat's existing assistant, memory, and tools.
       </p>
     </div>
   );

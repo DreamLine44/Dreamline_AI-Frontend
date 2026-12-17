@@ -8,12 +8,10 @@ export interface Conversation {
   archived?: boolean; pinned?: boolean;
 }
 export interface Message { id: string; role: "user" | "assistant" | "system"; content: string; sequence: number; createdAt: string; sources?: Source[] }
-export interface Source { title: string; url: string; domain?: string; publishedAt?: string; provider?: string; retrievedAt?: string }
-export interface ModelInfo { ref: string; providerId: string; id: string; displayName?: string }
+export interface Source { title: string; url: string; domain?: string; publishedAt?: string; retrievedAt?: string }
 export interface TurnResult {
-  text: string; sources?: Source[]; model?: ModelInfo;
-  transient?: boolean;
-  routing?: { fallbackUsed?: boolean }; latencyMs?: number;
+  text: string; sources?: Source[];
+  notSaved?: boolean;
 }
 export interface TurnDone {
   conversation: Conversation | null; userMessage: Message; assistantMessage: Message; result: TurnResult;
@@ -34,17 +32,13 @@ export interface LifeMemory {
 }
 
 export interface ResearchStatus {
-  enabled: boolean; provider: string | null; websiteExtractionEnabled: boolean;
-  deepResearchEnabled: boolean; deepResearchProvider: string | null;
-  providers?: { id: string; name: string; configured: boolean }[];
-  deepResearchProviders?: { id: string; name: string; type: "deep" | "search"; configured: boolean }[];
+  enabled: boolean; websiteExtractionEnabled: boolean; deepResearchEnabled: boolean;
 }
 export interface PlaceResearchResult {
   query: string;
   searchedAt: string;
   partial: boolean;
-  providers: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
-  pageReads: { attempted: number; succeeded: number; provider: string | null };
+  pageReads: { attempted: number; succeeded: number };
   sources: (Source & { content: string; pageRead?: boolean })[];
 }
 export interface JobOpportunity {
@@ -60,25 +54,23 @@ export interface JobOpportunity {
   salary: string | null;
   contacts: { emails: string[]; phones: string[] };
   excerpt: string;
-  source: { title: string; url: string; provider: string; pageRead: boolean; freshness: "recent" | "undated" | "older" | "stale"; publishedAt?: string };
+  source: { title: string; url: string; pageRead: boolean; freshness: "recent" | "undated" | "older" | "stale"; publishedAt?: string };
 }
 export interface JobSearchResult {
   role: string;
   location: string;
   searchedAt: string;
-  pageReads: { attempted: number; succeeded: number; provider: string | null };
+  pageReads: { attempted: number; succeeded: number };
   opportunities: JobOpportunity[];
-  providers: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
   notice: string;
 }
 export type TaskStatus = "submitting" | "pending" | "in_progress" | "completed" | "failed";
 export interface ResearchTask {
-  id: string; input: string; model: "mini" | "pro"; status: TaskStatus; createdAt: string; updatedAt: string;
-  report?: string; sources?: Source[]; providers?: { id: string; name: string; status: "searched" | "failed"; resultCount: number; errorCode?: string }[];
-  usageCredits?: number; errorCode?: string;
+  id: string; input: string; depth: "standard" | "advanced"; status: TaskStatus; createdAt: string; updatedAt: string;
+  report?: string; sources?: Source[];
 }
 export interface Extraction {
-  provider: string; content: string; truncated: boolean; extractedAt: string; trustNotice: string;
+  content: string; truncated: boolean; extractedAt: string; trustNotice: string;
   source: { url: string; title: string | null; description: string | null; publishedAt?: string };
 }
 
@@ -96,31 +88,30 @@ export interface Coordinates {
 export interface Weather {
   location: string; countryCode: string | null; observedAt: string; condition: string;
   temperatureC: number; feelsLikeC: number; humidityPercent: number; windSpeedMetersPerSecond: number;
-  provider?: string; attribution?: string;
+  attribution?: string;
 }
 export interface Forecast {
   location: string | null; countryCode: string | null;
   periods: { at: string; condition: string; temperatureC: number }[];
-  provider?: string; attribution?: string;
+  attribution?: string;
 }
 export interface Place {
   name: string; category: string; distanceMeters: number; coordinates: { latitude: number; longitude: number };
-  provider?: string; providers?: string[];
+  mapEligible: boolean;
   openStreetMapUrl?: string; googleMapsUri?: string; directionsUrl: string; address?: string; phone?: string; website?: string; openingHours?: string;
 }
 export interface Nearby {
-  provider?: "google_places" | "openstreetmap" | "geoapify" | "locationiq" | "tomtom";
-  providers?: { id: string; attribution: string; attributionUrl: string }[];
-  unavailableProviders?: string[];
   category: string; radiusMeters: number; results: Place[]; attribution: string; attributionUrl: string; retrievedAt?: string;
+  attributions?: { attribution: string; attributionUrl: string }[];
+  mapAttributions?: { attribution: string; attributionUrl: string }[];
+  hasUnavailableSources?: boolean;
 }
 export interface Geocode {
   label: string;
   precision: "area" | "address";
+  hasAlternativeMatch?: boolean;
   plusCode?: string;
   countryCode?: string;
-  providerMatches?: { provider: string; label: string; attribution: string; attributionUrl: string }[];
-  ignoredProviders?: string[];
   locality?: string;
   administrativeArea?: string;
   street?: string;
@@ -133,5 +124,4 @@ export interface Geocode {
 }
 export interface GeneratedImage {
   image: { data?: string; url?: string; mimeType?: string };
-  model?: ModelInfo; latencyMs?: number;
 }

@@ -17,20 +17,15 @@ import { useToast } from "../context/ToastContext";
 import { Logo } from "../components/Logo";
 import Composer, { IMAGE_EXT, TEXT_EXT, fileExt, isImage, type VoiceCompletionResult } from "../components/Composer";
 import MessageView, { splitAttachments, type UiMessage } from "../components/MessageView";
-import CameraInspect from "../components/CameraInspect";
-import { PlanForm } from "../components/PlanForm";
 import { ConfirmDialog, Menu, MenuItem, MenuSep, Notice, Spinner } from "../components/ui";
 import { matchVoiceCommand } from "../lib/voiceCommands";
 import type { VoiceAssistantStatus } from "../lib/speech";
-import { Capacitor } from "@capacitor/core";
-import { Camera, CameraResultType, CameraSource } from "@capacitor/camera";
 
 const MAX_FILES = 4, MAX_FILE = 4 * 1024 * 1024, MAX_TOTAL = 10 * 1024 * 1024, MAX_TEXT_FILE = 256 * 1024;
 const MAX_QUEUED_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_QUEUED_TURNS = 10;
 const MAX_CONTENT_BYTES = 32 * 1024;
 const CONSENT_KEY = "dreamline.fileConsent";
-const CAMERA_INSPECTION_QUESTION = /\b(?:what(?:'s|\s+is)?\s+(?:this|that)|identify\s+(?:this|that)|describe\s+(?:this|that)|read\s+(?:this|that)\s+(?:sign|label|text)|what\s+does\s+(?:this|that)\s+(?:sign|label)\s+say|que\s+es\s+esto|lee\s+(?:este|ese)\s+(?:cartel|letrero|texto))\b/i;
 const LOCATION_QUESTION = /\b(?:where\s+am\s+i|my\s+location|near\s+me|nearby|nearest|closest|around\s+me|near\s+(?:my\s+)?(?:current\s+)?(?:location|position)|around\s+(?:my\s+)?(?:current\s+)?(?:location|position)|near\s+here|around\s+here|near\s+where\s+i\s+am|around\s+where\s+i\s+am|close\s+to\s+(?:me|where\s+i\s+am)|in\s+my\s+(?:area|vicinity)|what(?:'s|\s+is)\s+(?:around|near)\s+me|places?\s+(?:around|near|nearby)|business(?:es)?\s+(?:near|nearby)|shops?\s+(?:near|nearby)|landmarks?\s+(?:near|nearby)|hospitals?\s+(?:near|nearby)|pharmacies\s+(?:near|nearby)|restaurants?\s+(?:near|nearby)|fuel\s+stations?\s+(?:near|nearby)|petrol\s+stations?\s+(?:near|nearby)|gas\s+stations?\s+(?:near|nearby)|temperature\s+here|weather\s+(?:here|near\s+me)|donde\s+estoy|mi\s+ubicacion|cerca\s+de\s+mi|alrededor\s+de\s+mi|que\s+hay\s+cerca|por\s+aqui|aqui\s+cerca|cerca\s+de\s+donde\s+estoy)\b/i;
 const MOVEMENT_QUESTION = /\b(?:am\s+i\s+(?:moving|stationary|walking|running|traveling|travelling|in\s+(?:a\s+)?vehicle)|is\s+my\s+(?:device|phone)\s+moving|have\s+i\s+(?:moved|been\s+moving)|did\s+i\s+move|how\s+fast\s+am\s+i\s+(?:moving|going)|what(?:'s|\s+is)\s+my\s+(?:current\s+)?speed|my\s+(?:movement|speed)|which\s+direction\s+am\s+i\s+(?:facing|heading)|what\s+direction\s+am\s+i\s+facing|am\s+i\s+going\s+(?:somewhere|anywhere)|me\s+estoy\s+moviendo|estoy\s+en\s+movimiento|a\s+que\s+velocidad\s+voy|hacia\s+donde\s+estoy\s+mirando)\b/i;
 
@@ -68,6 +63,7 @@ interface Turn {
   voice?: boolean;
   silentVoice?: boolean;
   onRealtimeResult?: (answer: string | null) => void;
+  onRealtimeText?: (text: string, final: boolean) => void;
   voiceUsesTool?: boolean;
   motion?: {
     motionSupported: boolean;
@@ -204,8 +200,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [cameraVision, setCameraVision] = useState<{ file: File; ocrText: string; capturedAt: string } | null>(null);
   const [research, setResearch] = useState(false);
   const [alwaysResearch, setAlwaysResearch] = useState(false);
   const [alwaysResearchLoadedFor, setAlwaysResearchLoadedFor] = useState<string | null>(null);
@@ -225,7 +219,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   const [startedHere, setStartedHere] = useState(false); // this view created the conversation, so keep the greeting on top
 
   const [pendingTurn, setPendingTurn] = useState<Turn | null>(null);
-  const [planOpen, setPlanOpen] = useState(false);
   const [headMenu, setHeadMenu] = useState<HTMLElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [showJump, setShowJump] = useState(false);
@@ -473,54 +466,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   }
 
   /* ---------------------------------- attachments ------------------------------ */
-  async function captureCameraFrame() {
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const photo = await Camera.getPhoto({
-          quality: 82,
-          allowEditing: false,
-          resultType: CameraResultType.Base64,
-          source: CameraSource.Camera,
-          correctOrientation: true
-        });
-        if (!photo.base64String) throw new Error("The native camera returned no image.");
-        const bytes = atob(photo.base64String);
-        const data = new Uint8Array(bytes.length);
-        for (let index = 0; index < bytes.length; index++) data[index] = bytes.charCodeAt(index);
-        const file = new File([data], `camera-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`, { type: "image/jpeg" });
-        const capturedAt = new Date().toISOString();
-        addFiles([file]);
-        let ocrText = "";
-        let ocrError: string | null = null;
-        try {
-          ocrText = await readEnglishTextOnDevice(file);
-        } catch {
-          ocrError = "On-device OCR could not finish; the captured image is still available for visual analysis.";
-        }
-        setCameraVision({ file, ocrText, capturedAt });
-        if (ocrError) {
-          toast.error(ocrError);
-        } else {
-          toast.info(ocrText ? "Camera frame captured; visible text was read on this device." : "Camera frame captured. Review it and send it for image analysis.");
-        }
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Native camera access was not available.");
-      }
-      return;
-    }
-    setCameraOpen(true);
-  }
-
-  function onCameraCaptured(file: File, ocrText: string, capturedAt: string, ocrError?: string) {
-    addFiles([file]);
-    setCameraVision({ file, ocrText, capturedAt });
-    if (ocrError) {
-      toast.error(ocrError);
-    } else {
-      toast.info(ocrText ? "Camera frame captured; visible text was read on this device." : "Camera frame captured. Review it and send it for image analysis.");
-    }
-  }
-
   function addFiles(list: FileList | File[] | null) {
     if (!list || !list.length) return;
     const next = [...filesRef.current];
@@ -593,7 +538,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           setResearchMode("auto");
           toast.info("Web research is enabled for the next message. Review it before sending.");
         } else {
-          toast.error("Web research is not configured on this server.");
+          toast.error("Live web research is currently unavailable.");
         }
         return;
       case "disable_research":
@@ -649,7 +594,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   async function completeVoiceInput(
     content: string,
     autoSend: boolean,
-    onRealtimeResult?: (answer: string | null) => void
+    onRealtimeResult?: (answer: string | null) => void,
+    onRealtimeText?: (text: string, final: boolean) => void
   ): Promise<VoiceCompletionResult> {
     const command = matchVoiceCommand(content);
     if (command) {
@@ -668,7 +614,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         : intent.researchMode;
     if (autoSend && asksResearch && !researchEnabled) {
       setText(content);
-      toast.error("Web research is not configured; the transcript is available to send without live research.");
+      toast.error("Live web research is currently unavailable; the transcript is available to send without it.");
       return "keep";
     }
     const wantsLocation = shareLocation || device.alwaysShareLocation || intent.location;
@@ -686,7 +632,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         setResearchMode(intent.researchMode ?? "auto");
         toast.info(intent.researchMode === "extract" ? "Website extraction is ready for the next message." : "Web research is ready for the next message.");
       } else if (asksResearch) {
-        toast.error("Web research is not configured; the transcript is still available to send.");
+        toast.error("Live web research is currently unavailable; the transcript is still available to send.");
       }
       if (intent.location && coords) {
         setShareLocation(true);
@@ -705,6 +651,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       voice: true,
       silentVoice: Boolean(onRealtimeResult),
       onRealtimeResult,
+      onRealtimeText,
       voiceUsesTool: Boolean(shouldResearch || intent.location),
       motion: motionTelemetryFor(device, coords)
     };
@@ -715,7 +662,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
   async function handleLiveVoiceDelegation(
     transcript: string,
     _delegationId: string,
-    sendResult: (content: string) => void
+    sendResult: (content: string) => void,
+    sendProgress: (text: string, final: boolean) => void
   ) {
     let resultSent = false;
     const deliver = (content: string) => {
@@ -724,9 +672,12 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       sendResult(content.slice(0, 2_000));
     };
     try {
-      const result = await completeVoiceInput(transcript, true, (answer) => {
-        deliver(answer || "I couldn't complete that response. Please try asking again.");
-      });
+      const result = await completeVoiceInput(
+        transcript,
+        true,
+        (answer) => deliver(answer || "I couldn't complete that response. Please try asking again."),
+        sendProgress
+      );
       if (result === "command") {
         deliver("Done. I carried out that voice command.");
       } else if (result === "keep") {
@@ -745,13 +696,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     const draftFiles = filesRef.current;
     const content = draftText.trim();
     if (!content && !draftFiles.length) return;
-    if (CAMERA_INSPECTION_QUESTION.test(content) && !draftFiles.some(isImage)) {
-      toast.info("Capture a frame so I can inspect the scene or read the sign. Your message will remain here until you send it.");
-      await captureCameraFrame();
-      return;
-    }
     if (new TextEncoder().encode(content).length > MAX_CONTENT_BYTES) { toast.error("That message is too long (32 KiB maximum)."); return; }
-    const draft = { text: draftText, files: draftFiles, research, researchMode, shareLocation, cameraVision };
+    const draft = { text: draftText, files: draftFiles, research, researchMode, shareLocation };
     sendLockRef.current = true;
     setPreparingSend(true);
     try {
@@ -784,9 +730,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
             : {}),
         coords: sharedCoordinates ? locationContextFor(sharedCoordinates) : null,
         motion: motionTelemetryFor(device, sharedCoordinates),
-        ...(cameraVision && draftFiles.includes(cameraVision.file)
-          ? { vision: { ocrText: cameraVision.ocrText, capturedAt: cameraVision.capturedAt } }
-          : {}),
         responseLanguage: prefs.voiceLanguage
       };
       if (draftFiles.length && !consentRemembered()) { setPendingTurn(turn); return; }
@@ -803,7 +746,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
     research: boolean;
     researchMode: "auto" | "search" | "extract";
     shareLocation: boolean;
-    cameraVision: typeof cameraVision;
   }) {
     if (runningTurnRef.current) {
       const queuedAttachmentBytes = turnQueueRef.current.reduce(
@@ -827,7 +769,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       setResearch((current) => current === draft.research ? false : current);
       setResearchMode((current) => current === draft.researchMode ? "auto" : current);
       setShareLocation((current) => current === draft.shareLocation ? false : current);
-      setCameraVision((current) => current === draft.cameraVision ? null : current);
     } else {
       textRef.current = "";
       setText("");
@@ -836,7 +777,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       setResearch(false);
       setResearchMode("auto");
       setShareLocation(false);
-      setCameraVision(null);
     }
     if (turn.conversationId === undefined) turn.conversationId = conversationIdRef.current ?? null;
     if (runningTurnRef.current) {
@@ -940,6 +880,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           lastPersistedMessageIdRef.current = lastMessage.id;
           setThreadConv(detail.conversation);
           chats.touch(detail.conversation);
+          turn.onRealtimeText?.(lastMessage.content, true);
+          turn.onRealtimeText = undefined;
           turn.onRealtimeResult?.(lastMessage.content);
           turn.onRealtimeResult = undefined;
           return null;
@@ -969,6 +911,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           ...(turn.research ? { research: true } : {}),
           ...(turn.research && turn.researchMode ? { researchMode: turn.researchMode } : {}),
           responseLanguage: turn.responseLanguage,
+          ...(turn.voice ? { voiceMode: true } : {}),
           userTimeZone,
           ...(turn.coords ? { locationContext: turn.coords } : {}),
           ...(turn.motion ? { motion: turn.motion } : {}),
@@ -983,6 +926,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         if (event.type === "text") {
           if (voiceTurnActive()) setVoiceStatus("thinking");
           answer += String(event.delta ?? "");
+          turn.onRealtimeText?.(answer, false);
           patch((m) => ({ ...m, content: answer }));
         } else if (event.type === "tool_call") {
           if (voiceTurnActive()) setVoiceStatus("using_tool");
@@ -990,7 +934,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           const done = event.response as TurnDone;
           completedTurn = done;
           if (!answer && done.result?.text) answer = done.result.text;
-          const visibleAnswer = done.result?.transient ? answer : done.assistantMessage?.content ?? answer;
+          const visibleAnswer = done.result?.notSaved ? answer : done.assistantMessage?.content ?? answer;
           if (done.userMessage?.id) {
             setMessages((prev) => prev.map((m) => m.key === userKeyToPersist ? { ...m, key: done.userMessage.id } : m));
           }
@@ -1026,6 +970,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           lastPersistedMessageIdRef.current = last.id;
           setThreadConv(detail.conversation);
           chats.touch(detail.conversation);
+          turn.onRealtimeText?.(last.content, true);
+          turn.onRealtimeText = undefined;
         } else if (retryAttempt === 0 && last?.role === "user" && last.content === shown) {
           automaticRetryTurn = turn;
           patch((m) => ({ ...m, state: "streaming", content: "The connection ended before the reply arrived. Retrying once…" }));
@@ -1053,7 +999,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
           !turn.vision &&
           turn.files.some(isImage)
         ) {
-          patch((m) => ({ ...m, state: "streaming", content: "No image-capable model is available. Trying on-device text recognition…" }));
+          patch((m) => ({ ...m, state: "streaming", content: "Image analysis is unavailable for this request. Trying on-device text recognition…" }));
           const recognized: string[] = [];
           let ocrFailed = false;
           for (const file of turn.files.filter(isImage)) {
@@ -1073,8 +1019,8 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
             automaticRetryDelayMs = 2000;
           } else {
             message = `${message} ${ocrFailed
-              ? "On-device text recognition also failed; try another image or a vision-capable model."
-              : "No readable English text was found; on-device OCR reads English only, and visual analysis requires a vision-capable model."}`;
+              ? "On-device text recognition also failed; try another image."
+              : "No readable English text was found; on-device text recognition reads English only."}`;
           }
         } else if (
           retryAttempt === 0 &&
@@ -1143,6 +1089,10 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
         }
       }
     }
+    if (!automaticRetryTurn && turn.onRealtimeText) {
+      turn.onRealtimeText(answer || completedTurn?.assistantMessage?.content || "", true);
+      turn.onRealtimeText = undefined;
+    }
     if (!automaticRetryTurn && turn.onRealtimeResult) {
       turn.onRealtimeResult(answer || completedTurn?.assistantMessage?.content || null);
       turn.onRealtimeResult = undefined;
@@ -1197,7 +1147,6 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       text={text} setText={(value) => { textRef.current = value; setText(value); }} files={files} onAddFiles={addFiles} onRemoveFile={(f) => {
         filesRef.current = filesRef.current.filter((item) => item !== f);
         setFiles((current) => current.filter((item) => item !== f));
-        setCameraVision((current) => current?.file === f ? null : current);
       }}
       research={research} setResearch={setResearch} canResearch={researchStatus?.enabled === true}
       alwaysResearch={persistentResearchEnabled} alwaysResearchReady={alwaysResearchLoadedFor === alwaysResearchPreferenceKey} setAlwaysResearch={setAlwaysResearch}
@@ -1207,6 +1156,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       bargeIn={prefs.bargeIn} speaking={speakingMessageKey !== null}
       onVoiceStart={stopSpeaking} onVoiceComplete={completeVoiceInput} onVoiceState={setVoiceStatus}
       onLiveVoiceDelegation={handleLiveVoiceDelegation}
+      onLiveVoiceInterrupt={stopCurrentResponse}
       onToggleVoiceResponses={() => {
         const enabled = !prefs.autoSpeak;
         if (!enabled) stopSpeaking();
@@ -1214,8 +1164,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       }}
       sending={sending} preparingSend={preparingSend} queuedCount={queuedCount} onSend={requestSend} onStop={stopCurrentResponse} inputRef={inputRef}
       maxInputBytes={MAX_CONTENT_BYTES}
-      onNewPlan={() => setPlanOpen(true)} onReadPage={() => navigate("/research")}
-      onCaptureCamera={() => void captureCameraFrame()}
+      onReadPage={() => navigate("/research")}
       placeholder={fresh
         ? lifeMode ? "Tell me about yourself, your day, or what’s on your mind…" : "Ask me anything…"
         : undefined}
@@ -1235,7 +1184,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
               ? <button className="title-btn" onClick={() => chats.askRename(active)} title="Rename this chat">{active.title}</button>
               : "New chat"}
           </h1>
-          <span className={`status-pill ${status}`} title="Conversation database readiness only; this does not report AI-provider or web-search availability."><i aria-hidden />{STATUS_LABEL[status]}</span>
+          <span className={`status-pill ${status}`} title="Conversation storage readiness only."><i aria-hidden />{STATUS_LABEL[status]}</span>
         </div>
         <div className="row">
           <button className="icon-btn" onClick={() => setTheme(dark ? "light" : "dark")} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} title={dark ? "Light theme" : "Dark theme"}>
@@ -1249,7 +1198,7 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
       {lifeMode && (
         <details className="life-guide-notice">
           <summary><strong>Private Life Guide</strong><span> · Messages saved automatically</span></summary>
-          <p>Talk naturally about your life, faith, skills, experiences, values, and plans. These messages are saved to My Life and used to personalize future guidance. Avoid passwords, payment details, and secret keys. Relevant saved details are sent to the configured AI provider when you chat.</p>
+          <p>Talk naturally about your life, faith, skills, experiences, values, and plans. These messages are saved to My Life and used to personalize future guidance. Avoid passwords, payment details, and secret keys. Relevant saved details are sent to the AI service used by the app when you chat.</p>
           <Link className="link" to="/life/memories">Manage saved memories</Link>
         </details>
       )}
@@ -1341,14 +1290,12 @@ export default function Chat({ lifeGuide = false }: { lifeGuide?: boolean }) {
 
       {pendingTurn && <FileConsent files={pendingTurn.files} onCancel={() => setPendingTurn(null)}
         onConfirm={(remember) => { if (remember) { try { sessionStorage.setItem(CONSENT_KEY, "1"); } catch { /* storage blocked */ } } startTurn(pendingTurn); }} />}
-      {cameraOpen && <CameraInspect onClose={() => setCameraOpen(false)} onCaptured={onCameraCaptured} />}
       {confirmVoiceTracking && (
         <ConfirmDialog title="Start location tracking?" confirmLabel="Start tracking" onCancel={() => setConfirmVoiceTracking(false)}
           onConfirm={() => { setConfirmVoiceTracking(false); device.startTracking(); }}>
           <p>Tracking uses browser location while this tab is visible, pauses when hidden, and keeps a bounded history in this tab only. You can stop it at any time.</p>
         </ConfirmDialog>
       )}
-      {planOpen && <PlanForm initial={null} onClose={() => setPlanOpen(false)} onSaved={() => { setPlanOpen(false); toast.success("Plan added. The assistant will use it as context until it’s completed."); }} />}
     </div>
   );
 }
@@ -1380,8 +1327,8 @@ function Standby({ name, status, suggestions, onPick }: { name: string; status: 
 function FileConsent({ files, onConfirm, onCancel }: { files: File[]; onConfirm: (remember: boolean) => void; onCancel: () => void }) {
   const [remember, setRemember] = useState(false);
   return (
-    <ConfirmDialog title="Send files to the AI provider?" confirmLabel="Send" onConfirm={() => onConfirm(remember)} onCancel={onCancel}>
-      <p>The provider will receive the contents of:</p>
+    <ConfirmDialog title="Send files to the AI service?" confirmLabel="Send" onConfirm={() => onConfirm(remember)} onCancel={onCancel}>
+      <p>The AI service will receive the contents of:</p>
       <ul className="plain-list">{files.map((f) => <li key={f.name + f.size}>{f.name}{IMAGE_EXT.has(fileExt(f.name)) ? " (image)" : ""}</li>)}</ul>
       <p className="muted small">Only the file names are saved in your conversation history.</p>
       <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>Don’t ask again in this browser tab</span></label>

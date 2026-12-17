@@ -35,7 +35,7 @@ function recognitionErrorMessage(code: string, recognitionMode: "browser" | "loc
   }
   if (code === "no-speech") {
     return recognitionMode === "local"
-      ? "I didn't hear any words. Check microphone permission and speak clearly. If On-device only isn't supported here, switch to Browser service in Settings; its provider may process audio remotely."
+      ? "I didn't hear any words. Check microphone permission and speak clearly. If On-device only isn't supported here, switch to Browser service in Settings; browser speech recognition may process audio remotely."
       : "I didn't hear any words. Check microphone permission and speak clearly. If this browser cannot recognize speech, try a supported browser or your device's keyboard dictation.";
   }
   if (code === "language-not-supported") {
@@ -296,9 +296,10 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
         {caption && <p className="voice-call-caption" aria-label="Your words">{caption}</p>}
         {replyCaption && <p className="voice-call-caption assistant" aria-label="DreamLine's spoken reply">{replyCaption}</p>}
         {error && <p className="voice-call-error" role="alert">{error}</p>}
+        {status === "unavailable" && <button className="btn sm" onClick={start}>Try again</button>}
       </div>
       <div className="voice-call-controls">
-        <button className={`voice-call-action ${muted ? "muted" : ""}`} onClick={toggleMute}
+        <button className={`voice-call-action ${muted ? "muted" : ""}`} onClick={toggleMute} disabled={status === "unavailable"}
           aria-label={muted ? "Unmute microphone" : "Mute microphone"} aria-pressed={muted}>
           <span className="voice-call-control-icon">{muted ? <MicOff size={23} /> : <Mic size={23} />}</span>
           <span>{muted ? "Unmute" : "Mute"}</span>
@@ -309,7 +310,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
         </button>
       </div>
       <p className="voice-call-footnote">
-        Voice input and playback use built-in speech features; this conversation does not use OpenAI Realtime. {recognitionMode === "local" ? "On-device only never falls back to remote recognition; if unsupported here, switch to Browser service in Settings to try again, knowing its provider may process audio remotely." : "Browser speech may be processed by your browser provider."} AI replies use the server-selected model, so provider availability and any usage limits depend on server configuration.
+        Voice input and playback use speech features built into this device or browser. {recognitionMode === "local" ? "On-device only never falls back to remote recognition; if unsupported here, switch to Browser service in Settings to try again." : "Browser speech recognition may process audio remotely."} AI replies may be subject to usage limits.
       </p>
     </div>
   );

@@ -48,7 +48,7 @@ export default function DeviceLocationMap({
 }: {
   location: Coordinates;
   places: Place[];
-  sources: { id: string; attribution: string; attributionUrl: string }[];
+  sources: { attribution: string; attributionUrl: string }[];
   refreshing: boolean;
   onRefresh: () => void;
   onLocationConfirm?: (lat: number, lng: number, plusCode: string) => void;
@@ -185,7 +185,7 @@ export default function DeviceLocationMap({
     if (!map) return;
     placeMarkersRef.current.forEach((marker) => map.removeLayer(marker));
     placeMarkersRef.current = places
-      .filter((place) => place.provider !== "google_places" && !place.providers?.includes("google_places"))
+      .filter((place) => place.mapEligible)
       .map((place) => L.circleMarker([place.coordinates.latitude, place.coordinates.longitude], {
         radius: 6,
         color: "#ffffff",
@@ -260,16 +260,9 @@ export default function DeviceLocationMap({
   }
 
   const mappablePlaceCount = places.filter(
-    (place) => place.provider !== "google_places" && !place.providers?.includes("google_places")
+    (place) => place.mapEligible
   ).length;
-  const hasGooglePlaces = places.some(
-    (place) => place.provider === "google_places" || place.providers?.includes("google_places")
-  );
-  const mappableProviderIds = new Set(
-    places.filter((place) => place.provider !== "google_places" && !place.providers?.includes("google_places"))
-      .flatMap((place) => place.providers ?? (place.provider ? [place.provider] : []))
-  );
-  const visibleSources = sources.filter((source) => mappableProviderIds.has(source.id));
+  const hasSeparatelyLinkedPlaces = places.some((place) => !place.mapEligible);
 
   return (
     <div className="nearby-map-content">
@@ -318,14 +311,14 @@ export default function DeviceLocationMap({
         </div>
       )}
       <p className="small muted">
-        The map is loaded only when opened. Map providers receive tile requests for the viewed area.
-        Orange pins show non-Google provider results; place coverage is not exhaustive.
-        {hasGooglePlaces ? " Google Places listings are linked from the nearby list instead of being overlaid on this basemap." : ""}
+        The map is loaded only when opened. Map services receive tile requests for the viewed area.
+        Orange pins show additional map results; place coverage is not exhaustive.
+        {hasSeparatelyLinkedPlaces ? " Some nearby listings are linked separately instead of being overlaid on this map." : ""}
       </p>
-      {visibleSources.length > 0 && (
+      {sources.length > 0 && (
         <div className="nearby-map-attributions" role="group" aria-label="Nearby place data sources">
-          {visibleSources.map((source) => (
-            <a key={source.id} href={source.attributionUrl} target="_blank" rel="noopener noreferrer">{source.attribution}</a>
+          {sources.map((source) => (
+            <a key={source.attributionUrl} href={source.attributionUrl} target="_blank" rel="noopener noreferrer">{source.attribution}</a>
           ))}
         </div>
       )}

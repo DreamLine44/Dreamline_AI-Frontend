@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Check, Copy, FileText, Pencil, RotateCcw, Trash2, Volume2, VolumeX } from "lucide-react";
 import type { TurnResult } from "../lib/types";
-import { usePrefs } from "../context/PreferencesContext";
 import Markdown from "./Markdown";
 import { Logo } from "./Logo";
 import SourcesDropdown from "./SourcesDropdown";
@@ -39,7 +38,6 @@ export default function MessageView({ message, onEdit, onDelete, onRetry, onDism
   onStopSpeaking?: () => void;
   speaking?: boolean;
 }) {
-  const { prefs } = usePrefs();
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -59,7 +57,6 @@ export default function MessageView({ message, onEdit, onDelete, onRetry, onDism
     onEdit(names.length ? `${next}\n\n${names.map((name) => `[Attached file: ${name}]`).join("\n")}` : next);
   }
 
-  const model = message.meta?.model;
   const sources = message.meta?.sources ?? [];
   const settled = message.state !== "streaming";
   const failed = message.state === "error" || message.state === "stopped";
@@ -112,7 +109,6 @@ export default function MessageView({ message, onEdit, onDelete, onRetry, onDism
               </button>
             )}
             {!mine && failed && onDismiss && <button className="btn ghost sm" onClick={onDismiss}><Trash2 size={14} /> Remove</button>}
-            {!mine && prefs.showModel && model && <span className="small muted">{model.displayName ?? model.id}{message.meta?.routing?.fallbackUsed ? " · backup model used" : ""}</span>}
           </div>
         )}
         {!mine && settled && !failed && sources.length > 0 && <SourcesDropdown sources={sources} />}

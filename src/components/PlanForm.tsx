@@ -39,7 +39,7 @@ export function PlanForm({ initial, onClose, onSaved }: { initial: Activity | nu
         </label>
         <label className="field">Notes <span className="muted">(optional)</span>
           <textarea className="textarea" rows={4} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} />
-          <small className="muted">{notes.length}/2000. While a plan isn’t completed, its title and notes are sent to the AI provider as chat context.</small>
+          <small className="muted">{notes.length}/2000. While a plan isn’t completed, its title and notes are sent to the AI service as chat context.</small>
         </label>
         <label className="field">Status
           <select className="select" value={status} onChange={(e) => setStatus(e.target.value as ActivityStatus)}>
