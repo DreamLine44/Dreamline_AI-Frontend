@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, Minimize2, X } from "lucide-react";
+import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
 import L, { type Circle, type CircleMarker, type Map as LeafletMap, type Marker, type TileLayer } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Coordinates, Place } from "../lib/types";
 import { formatDistance } from "../lib/format";
 import { encodePlusCode } from "../lib/plusCode";
 
-type Basemap = "satellite" | "streets";
+type Basemap = "google" | "satellite" | "streets";
 
-const BASEMAPS: Record<Basemap, { url: string; attribution: string; maxZoom: number }> = {
+const BASEMAPS: Record<Exclude<Basemap, "google">, { url: string; attribution: string; maxZoom: number }> = {
   satellite: {
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    attribution: "Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+    attribution: "Imagery © Esri, Maxar, Earthstar Geographics; imagery dates vary and may be older",
     maxZoom: 19
   },
   streets: {
@@ -61,7 +61,7 @@ export default function DeviceLocationMap({
   const onLocationConfirmRef = useRef(onLocationConfirm);
   onLocationConfirmRef.current = onLocationConfirm;
   const placeMarkersRef = useRef<CircleMarker[]>([]);
-  const [basemap, setBasemap] = useState<Basemap>("satellite");
+  const [basemap, setBasemap] = useState<Basemap>("google");
   const [tileError, setTileError] = useState(false);
   const [following, setFollowing] = useState(true);
   const [dragging, setDragging] = useState(false);
@@ -150,6 +150,11 @@ export default function DeviceLocationMap({
     if (!map) return;
     if (tileLayerRef.current && map.hasLayer(tileLayerRef.current)) {
       map.removeLayer(tileLayerRef.current);
+    }
+    if (basemap === "google") {
+      tileLayerRef.current = null;
+      setTileError(false);
+      return;
     }
     const source = BASEMAPS[basemap];
     const layer = L.tileLayer(source.url, {
@@ -268,11 +273,20 @@ export default function DeviceLocationMap({
     <div className="nearby-map-content">
       <div className="nearby-map-controls">
         <div className="segmented" role="group" aria-label="Map style">
+          <button type="button" aria-pressed={basemap === "google"} onClick={() => setBasemap("google")}>Google Maps</button>
           <button type="button" aria-pressed={basemap === "satellite"} onClick={() => setBasemap("satellite")}>Satellite</button>
           <button type="button" aria-pressed={basemap === "streets"} onClick={() => setBasemap("streets")}>Streets</button>
         </div>
         <div className="row wrap">
           <button type="button" className="btn sm" onClick={centerOnDevice}>{location.userConfirmed ? "Center on selected pin" : "Center on me"}</button>
+          <a
+            className="btn sm"
+            href={`https://www.google.com/maps/@${location.latitude},${location.longitude},${Math.max(mapRef.current?.getZoom() ?? 18, 18)}z`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <ExternalLink size={14} /> Open Google Maps
+          </a>
           {mappablePlaceCount > 0 && <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>}
           <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "Updating…" : "Refresh location"}
@@ -283,7 +297,16 @@ export default function DeviceLocationMap({
         </div>
       </div>
       <div ref={mapWrapRef} className={`device-map-wrap${isFullscreen && document.fullscreenElement !== mapWrapRef.current ? " css-fullscreen" : ""}`}>
-        <div ref={containerRef} className="device-location-map" role="application" aria-label="Map showing your device location and mapped nearby places" />
+        <div ref={containerRef} className="device-location-map" style={basemap === "google" ? { visibility: "hidden" } : undefined} role="application" aria-label="Map showing your device location and mapped nearby places" />
+        {basemap === "google" && (
+          <iframe
+            className="device-location-google-map"
+            title="Google Maps view"
+            src={`https://www.google.com/maps?q=${encodeURIComponent(`${location.latitude},${location.longitude}`)}&z=${Math.max(mapRef.current?.getZoom() ?? 18, 18)}&output=embed`}
+            loading="lazy"
+            referrerPolicy="strict-origin-when-cross-origin"
+          />
+        )}
         {isFullscreen && (
           <button type="button" className="device-map-exit-fullscreen" onClick={() => void toggleFullscreen()} aria-label="Exit full screen map" title="Exit full screen">
             <X size={20} />
@@ -312,6 +335,7 @@ export default function DeviceLocationMap({
       )}
       <p className="small muted">
         The map is loaded only when opened. Map services receive tile requests for the viewed area.
+        Google Maps is externally hosted and may not update instantly; imagery freshness varies. Satellite imagery and other basemaps are not live/real-time and imagery dates vary.
         Orange pins show additional map results; place coverage is not exhaustive.
         {hasSeparatelyLinkedPlaces ? " Some nearby listings are linked separately instead of being overlaid on this map." : ""}
       </p>

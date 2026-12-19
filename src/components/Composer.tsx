@@ -5,6 +5,7 @@ import { usePrefs } from "../context/PreferencesContext";
 import { createSpeechRecognition, type SpeechRecognitionLike, type VoiceAssistantStatus } from "../lib/speech";
 import { monitorLocalSpeech } from "../lib/voiceActivity";
 import LiveVoiceCall, { type LiveVoiceCallHandle } from "./LiveVoiceCall";
+import VoiceConversation, { type VoiceConversationHandle } from "./VoiceConversation";
 import { Menu, MenuItem, MenuLabel, MenuSep, MenuToggle } from "./ui";
 
 export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -64,12 +65,14 @@ export default function Composer(p: ComposerProps) {
   const [stopping, setStopping] = useState(false);
   const [monitoringBargeIn, setMonitoringBargeIn] = useState(false);
   const [voiceConversationActive, setVoiceConversationActive] = useState(false);
+  const [browserVoiceActive, setBrowserVoiceActive] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const finalTranscriptRef = useRef("");
   const monitorAbortRef = useRef<AbortController | null>(null);
   const monitorCleanupRef = useRef<(() => void) | null>(null);
   const liveVoiceRef = useRef<LiveVoiceCallHandle>(null);
+  const browserVoiceRef = useRef<VoiceConversationHandle>(null);
   const recognitionFailedRef = useRef(false);
   const recognitionNoSpeechRef = useRef(false);
   const imageRef = useRef<HTMLInputElement>(null);
@@ -81,6 +84,10 @@ export default function Composer(p: ComposerProps) {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [p.text, p.inputRef]);
+
+  useEffect(() => {
+    if (browserVoiceActive) browserVoiceRef.current?.start();
+  }, [browserVoiceActive]);
 
   useEffect(() => {
     if (!p.sending || !recognitionRef.current) return;
@@ -335,7 +342,21 @@ export default function Composer(p: ComposerProps) {
         language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
         onClose={() => setVoiceConversationActive(false)}
         onDelegation={p.onLiveVoiceDelegation ?? (() => {})}
-        onInterrupt={p.onLiveVoiceInterrupt ?? (() => {})} />
+        onInterrupt={p.onLiveVoiceInterrupt ?? (() => {})}
+        onFallbackBrowserVoice={() => {
+          setVoiceConversationActive(false);
+          setBrowserVoiceActive(true);
+        }} />
+      <VoiceConversation ref={browserVoiceRef} open={browserVoiceActive}
+        language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
+        recognitionMode={p.recognitionMode}
+        voiceURI={prefs.voiceURI}
+        voiceRate={prefs.voiceRate}
+        voicePitch={prefs.voicePitch}
+        voiceVolume={prefs.voiceVolume}
+        onClose={() => setBrowserVoiceActive(false)}
+        onDelegation={(transcript, callId, sendResult) =>
+          p.onLiveVoiceDelegation?.(transcript, callId, sendResult, () => undefined)} />
       {monitoringBargeIn && <p className="voice-session" role="status">Listening locally for an interruption; microphone audio is not uploaded.</p>}
       <div className={`composer-box ${p.sending ? "busy" : ""}`}>
         {(p.files.length > 0 || hasTools) && (

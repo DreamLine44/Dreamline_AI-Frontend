@@ -22,6 +22,7 @@ interface LiveVoiceCallProps {
     sendProgress: (text: string, final: boolean) => void
   ) => void;
   onInterrupt: () => void;
+  onFallbackBrowserVoice?: () => void;
 }
 
 const STATUS_TEXT: Record<LiveStatus, string> = {
@@ -64,7 +65,7 @@ function microphoneErrorMessage(error: unknown): string {
 }
 
 export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function LiveVoiceCall(
-  { open, language, onClose, onDelegation, onInterrupt },
+  { open, language, onClose, onDelegation, onInterrupt, onFallbackBrowserVoice },
   ref
 ) {
   const [status, setStatus] = useState<LiveStatus>("connecting");
@@ -93,7 +94,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
   const reconnectAttemptsRef = useRef(0);
   const captureReadyRef = useRef(false);
 
-  useImperativeHandle(ref, () => ({ start }), [language, onClose, onDelegation, onInterrupt]);
+  useImperativeHandle(ref, () => ({ start }), [language, onClose, onDelegation, onInterrupt, onFallbackBrowserVoice]);
 
   useEffect(() => {
     if (!open) return;
@@ -234,6 +235,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         setError("Could not start voice chat. Please try again.");
         setStatus("unavailable");
         cleanupMedia();
+        onFallbackBrowserVoice?.();
       }
     }
   }
@@ -244,6 +246,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError("The voice connection could not be restored. Check the network and local voice-service health, then try again.");
       setStatus("unavailable");
       cleanupMedia();
+      onFallbackBrowserVoice?.();
       return;
     }
     const delay = 500 * (2 ** reconnectAttemptsRef.current);
@@ -310,6 +313,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError(typeof event.message === "string" ? event.message : "The live voice session failed.");
       setStatus("unavailable");
       cleanup();
+      onFallbackBrowserVoice?.();
       return;
     }
     if (event.type === "conversation.item.input_audio_transcription.delta" && typeof event.delta === "string") {
@@ -396,6 +400,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError("The voice conversation could not be completed. Please try again.");
       setStatus("unavailable");
       cleanup();
+      onFallbackBrowserVoice?.();
     }
   }
 
