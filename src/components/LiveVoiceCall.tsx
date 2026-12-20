@@ -73,6 +73,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
   const [error, setError] = useState<string | null>(null);
   const [caption, setCaption] = useState("");
   const [replyCaption, setReplyCaption] = useState("");
+  const [browserFallbackAvailable, setBrowserFallbackAvailable] = useState(false);
   const mutedRef = useRef(false);
   const socketRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -140,11 +141,13 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     setError(null);
     setCaption("");
     setReplyCaption("");
+    setBrowserFallbackAvailable(false);
     setStatus("connecting");
 
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setError("Live microphone audio requires HTTPS or localhost and a browser with microphone support.");
       setStatus("unavailable");
+      setBrowserFallbackAvailable(true);
       return;
     }
 
@@ -153,6 +156,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     if (!AudioContextConstructor) {
       setError("This browser cannot play real-time audio. Try a current version of Safari, Chrome, or Firefox.");
       setStatus("unavailable");
+      setBrowserFallbackAvailable(true);
       return;
     }
 
@@ -176,6 +180,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError(microphoneErrorMessage(captureError));
       setStatus("unavailable");
       cleanupMedia();
+      setBrowserFallbackAvailable(true);
     });
   }
 
@@ -213,6 +218,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
           setError("The live voice service sent an invalid response.");
           setStatus("unavailable");
           cleanup();
+          setBrowserFallbackAvailable(true);
           return;
         }
         handleEvent(payload, socket, context, stream);
@@ -235,7 +241,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         setError("Could not start voice chat. Please try again.");
         setStatus("unavailable");
         cleanupMedia();
-        onFallbackBrowserVoice?.();
+        setBrowserFallbackAvailable(true);
       }
     }
   }
@@ -246,7 +252,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError("The voice connection could not be restored. Check the network and local voice-service health, then try again.");
       setStatus("unavailable");
       cleanupMedia();
-      onFallbackBrowserVoice?.();
+      setBrowserFallbackAvailable(true);
       return;
     }
     const delay = 500 * (2 ** reconnectAttemptsRef.current);
@@ -313,7 +319,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError(typeof event.message === "string" ? event.message : "The live voice session failed.");
       setStatus("unavailable");
       cleanup();
-      onFallbackBrowserVoice?.();
+      setBrowserFallbackAvailable(true);
       return;
     }
     if (event.type === "conversation.item.input_audio_transcription.delta" && typeof event.delta === "string") {
@@ -346,6 +352,8 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       if (event.name !== TOOL_NAME || typeof event.call_id !== "string" || typeof event.arguments !== "string") {
         setError("The voice service returned an unsupported tool call.");
         setStatus("unavailable");
+        cleanup();
+        setBrowserFallbackAvailable(true);
         return;
       }
       let argumentsObject: { query?: unknown };
@@ -354,6 +362,8 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       } catch {
         setError("The voice service could not parse the spoken request.");
         setStatus("unavailable");
+        cleanup();
+        setBrowserFallbackAvailable(true);
         return;
       }
       const transcript = typeof argumentsObject.query === "string" ? argumentsObject.query.trim() : "";
@@ -400,7 +410,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError("The voice conversation could not be completed. Please try again.");
       setStatus("unavailable");
       cleanup();
-      onFallbackBrowserVoice?.();
+      setBrowserFallbackAvailable(true);
     }
   }
 
@@ -442,6 +452,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
       setError(captureError instanceof Error ? captureError.message : "Could not start live audio capture.");
       setStatus("unavailable");
       cleanup();
+      setBrowserFallbackAvailable(true);
     }
   }
 
@@ -453,6 +464,8 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     } catch {
       setError("The local voice service returned invalid audio.");
       setStatus("unavailable");
+      cleanup();
+      setBrowserFallbackAvailable(true);
       return;
     }
     if (!pcm.length) return;
@@ -468,7 +481,7 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
     source.onended = () => {
       playbackRef.current.delete(source);
       source.disconnect();
-      if (!playbackRef.current.size && status !== "unavailable") {
+      if (!playbackRef.current.size && !stoppedRef.current) {
         setStatus(speechBusyRef.current || speechQueueRef.current.length
           ? "thinking"
           : pendingCallsRef.current.size
@@ -659,7 +672,14 @@ export default forwardRef<LiveVoiceCallHandle, LiveVoiceCallProps>(function Live
         {caption && <p className="voice-call-caption" aria-label="Your words">{caption}</p>}
         {replyCaption && <p className="voice-call-caption assistant" aria-label="DreamLine's spoken reply">{replyCaption}</p>}
         {error && <p className="voice-call-error" role="alert">{error}</p>}
-        {status === "unavailable" && <button className="btn sm" onClick={start}>Try again</button>}
+        {status === "unavailable" && (
+          <div className="voice-call-recovery">
+            <button className="btn sm" onClick={start}>Try again</button>
+            {browserFallbackAvailable && onFallbackBrowserVoice && (
+              <button className="btn ghost sm" onClick={onFallbackBrowserVoice}>Use browser voice instead</button>
+            )}
+          </div>
+        )}
       </div>
       <div className="voice-call-controls">
         <button className={`voice-call-action ${muted ? "muted" : ""}`} onClick={toggleMute} disabled={status === "unavailable"}

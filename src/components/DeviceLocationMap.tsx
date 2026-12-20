@@ -263,7 +263,8 @@ export default function DeviceLocationMap({
   const googleMapQuery = submittedGoogleSearch
     ? `${submittedGoogleSearch} near ${location.latitude},${location.longitude}`
     : `${location.latitude},${location.longitude}`;
-  const googleMapUrl = `https://www.google.com/maps?q=${encodeURIComponent(googleMapQuery)}&ll=${location.latitude},${location.longitude}&z=${Math.max(mapRef.current?.getZoom() ?? 18, 18)}&output=embed`;
+  const googleMapUrl = `https://www.google.com/maps?q=${encodeURIComponent(googleMapQuery)}&ll=${location.latitude},${location.longitude}&z=16&output=embed`;
+  const googleMapsSearchUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleMapQuery)}`;
 
   function fitNearbyPlaces() {
     const map = mapRef.current;
@@ -293,13 +294,18 @@ export default function DeviceLocationMap({
           <button type="button" className="btn sm" onClick={centerOnDevice}>{location.userConfirmed ? "Center on selected pin" : "Center on me"}</button>
           <a
             className="btn sm"
-            href={`https://www.google.com/maps/@${location.latitude},${location.longitude},${Math.max(mapRef.current?.getZoom() ?? 18, 18)}z`}
+            href={googleMapsSearchUrl}
             target="_blank"
             rel="noopener noreferrer"
           >
             <ExternalLink size={14} /> Open Google Maps
           </a>
-          {mappablePlaceCount > 0 && <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>}
+          {basemap === "google" && mappablePlaceCount > 0 && (
+            <button type="button" className="btn sm" onClick={() => setBasemap("streets")}>Show nearby pins</button>
+          )}
+          {basemap !== "google" && mappablePlaceCount > 0 && (
+            <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>
+          )}
           <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "Updating…" : "Refresh location"}
           </button>
@@ -311,12 +317,12 @@ export default function DeviceLocationMap({
       <div ref={mapWrapRef} className={`device-map-wrap${isFullscreen && document.fullscreenElement !== mapWrapRef.current ? " css-fullscreen" : ""}`}>
         {basemap === "google" && (
           <form className="google-map-search" onSubmit={submitGoogleSearch}>
-            <label className="sr-only" htmlFor="google-map-search">Search Google Maps near this location</label>
+            <label className="sr-only" htmlFor="google-map-search">Search an area or place near this location</label>
             <input
               id="google-map-search"
               value={googleSearch}
               onChange={(event) => setGoogleSearch(event.target.value)}
-              placeholder="Search garages, markets, areas..."
+              placeholder="Search an area or place…"
             />
             <button className="btn sm" type="submit">Search</button>
           </form>
@@ -343,7 +349,7 @@ export default function DeviceLocationMap({
       <div className="nearby-map-legend">
         <span><i className="map-legend-device" />{location.userConfirmed ? "User-set map pin" : "Device estimate"}</span>
         {!location.userConfirmed && <span><i className="map-legend-accuracy" />Reported accuracy area · ±{formatDistance(Math.round(location.accuracy))}</span>}
-        {mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
+        {basemap !== "google" && mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
       </div>
       {dragging && (
         <div className="drag-instruction" role="status">
@@ -362,7 +368,9 @@ export default function DeviceLocationMap({
       <p className="small muted">
         The map is loaded only when opened. Map services receive tile requests for the viewed area.
         Google Maps is externally hosted and may not update instantly; place labels, imagery, and coverage vary by country and provider. Satellite imagery and other basemaps are not live/real-time and imagery dates vary.
-        Orange pins show additional map results; place coverage is not exhaustive.
+        {basemap === "google"
+          ? "Google Maps is an external map layer; switch to Streets or Satellite to see DreamLine's orange nearby-result pins. "
+          : "Orange pins show additional map results; place coverage is not exhaustive. "}
         {hasSeparatelyLinkedPlaces ? " Some nearby listings are linked separately instead of being overlaid on this map." : ""}
       </p>
       {sources.length > 0 && (

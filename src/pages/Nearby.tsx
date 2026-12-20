@@ -71,6 +71,7 @@ export default function NearbyPage() {
   const [liveNearbyResearchBusy, setLiveNearbyResearchBusy] = useState(false);
   const [liveNearbyResearch, setLiveNearbyResearch] = useState<PlaceResearchResult | null>(null);
   const [liveNearbyResearchError, setLiveNearbyResearchError] = useState<string | null>(null);
+  const [nearbyAreaLabel, setNearbyAreaLabel] = useState<string | null>(null);
   const [weather, setWeather] = useState<Weather | null>(null);
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [nearby, setNearby] = useState<Nearby | null>(null);
@@ -132,6 +133,7 @@ export default function NearbyPage() {
       setNearby(null);
       setLiveNearbyResearch(null);
       setLiveNearbyResearchError(null);
+      setNearbyAreaLabel(null);
     }
     try {
       const currentLocation = device.coords && isLocationFresh(device.coords.timestamp) ? device.coords : null;
@@ -222,10 +224,6 @@ export default function NearbyPage() {
     );
   }
   async function researchLiveNearby(location: LocationFix, requestGeneration: number) {
-    if (placeResearchStatusLoaded && !placeResearchEnabled) {
-      setLiveNearbyResearchError("Live web research is currently unavailable; mapped results may still be available.");
-      return;
-    }
     const controller = new AbortController();
     liveNearbyResearchControllerRef.current?.abort();
     liveNearbyResearchControllerRef.current = controller;
@@ -238,6 +236,7 @@ export default function NearbyPage() {
         signal: controller.signal
       });
       if (requestGeneration !== nearbyRequestGeneration.current) return;
+      setNearbyAreaLabel(currentAddress.label.trim() || null);
       const areaParts = [
         currentAddress.neighbourhood,
         currentAddress.locality,
@@ -249,6 +248,10 @@ export default function NearbyPage() {
         .slice(0, 220);
       if (!area) {
         setLiveNearbyResearchError("A named local area was unavailable, so no coordinates were sent to web search.");
+        return;
+      }
+      if (placeResearchStatusLoaded && !placeResearchEnabled) {
+        setLiveNearbyResearchError("Live web research is currently unavailable; mapped results may still be available.");
         return;
       }
 
@@ -284,6 +287,7 @@ export default function NearbyPage() {
     setLiveNearbyResearchBusy(false);
     setLiveNearbyResearch(null);
     setLiveNearbyResearchError(null);
+    setNearbyAreaLabel(null);
     setBusy(null);
     setPlace(null);
     areaResearchGeneration.current++;
@@ -700,6 +704,19 @@ export default function NearbyPage() {
 
           <section className="panel stack">
             <h2><Store size={18} /> Places nearby</h2>
+            {lookupCoordinates && (
+              <div className="nearby-search-location" role="status">
+                <MapPin size={17} aria-hidden="true" />
+                <span>
+                  <strong>{nearbyAreaLabel ? `Around ${nearbyAreaLabel}` : "Search center"}</strong>
+                  <small>
+                    {lookupCoordinates.latitude.toFixed(5)}, {lookupCoordinates.longitude.toFixed(5)}
+                    {" · "}device accuracy ±{formatDistance(Math.round(lookupCoordinates.accuracy))}
+                    {" · "}within {formatDistance(radius)}
+                  </small>
+                </span>
+              </div>
+            )}
             <div className="row wrap">
               <label className="field inline">Looking for
                 <select className="select" value={category} onChange={(e) => {
@@ -742,8 +759,11 @@ export default function NearbyPage() {
                 }}
               >{busy === "nearby" ? <Spinner label="Searching places" /> : "Find places"}</button>
             </div>
-            <p className="small muted">Each lookup starts a live web search for newer local leads using only a named area, never raw coordinates. Mapped listings require a fresh fix within ±100 m; a coarser fix up to ±5 km runs area-only web research without mapped distances. Up to 3 source pages may be read. Provider quotas or extraction costs may apply; limited to 10 research searches per hour.</p>
-            <p className="small muted">Map results use third-party data and may incur usage charges. Searches need a fresh fix accurate to ±100 m or better. Results stay within your chosen radius and prioritize up to 14 listings within 1 km plus up to 6 farther listings; unused farther slots go to closer results. These are mapped businesses and places—not detection of every physical object—and real places may be missing from map data.</p>
+            <p className="small muted">Map distances require a fresh fix accurate to ±100 m. Less precise fixes (up to ±5 km) can return named-area web leads only, without mapped distances. Live web leads are limited to 10 searches per hour.</p>
+            <details className="nearby-details">
+              <summary>Coverage and provider limits</summary>
+              <p className="small muted">Mapped results are third-party listings, not detection of every physical object, and some real places may be missing. Results stay within the selected radius and prioritize nearby listings. Configured map providers may have their own quotas or charges.</p>
+            </details>
             {locationAccuracyMeters > MAX_NEARBY_ACCURACY_METERS && <p className="small muted">The current device fix is uncertain by ±{formatDistance(Math.round(locationAccuracyMeters))}; distance-verified map search needs {formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better. Find places can still use a fresh fix up to {formatDistance(MAX_WEB_AREA_SEARCH_ACCURACY_METERS)} for named-area web research only.</p>}
             {nearby?.hasUnavailableSources ? (
               <Notice tone="warn">Some data sources were unavailable; the results below may be incomplete.</Notice>
@@ -812,6 +832,7 @@ export default function NearbyPage() {
                       <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
                       <span className="small muted">
                         {source.pageRead ? "Page read" : "Search excerpt"}
+                        {source.extractedAt ? ` · read ${new Date(source.extractedAt).toLocaleString()}` : ""}
                         {source.publishedAt ? ` · published ${new Date(source.publishedAt).toLocaleDateString()}` : ""}
                       </span>
                       <p className="small">{cleanResearchExcerpt(source.content)}</p>
@@ -857,6 +878,7 @@ export default function NearbyPage() {
                 {positionIsCurrent ? "Current device fix" : device.coords ? "Last known fix" : "Waiting for location"}
               </span>
               {device.coords && <p className="small muted">{device.coords.latitude.toFixed(6)}, {device.coords.longitude.toFixed(6)} · ±{formatDistance(Math.round(device.coords.accuracy))} · {new Date(device.coords.timestamp).toLocaleTimeString()}</p>}
+              {nearbyAreaLabel && <p className="small muted">Area: {nearbyAreaLabel}</p>}
             </div>
             <div className="nearby-map-movement" role="status">
               <Activity size={16} />

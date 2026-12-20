@@ -64,6 +64,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
   const finalTranscriptRef = useRef("");
   const restartTimerRef = useRef<number | null>(null);
   const startTimerRef = useRef<number | null>(null);
+  const speechGenerationRef = useRef(0);
 
   useImperativeHandle(ref, () => ({ start }), [
     language,
@@ -216,6 +217,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
       return;
     }
 
+    const generation = ++speechGenerationRef.current;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(answer);
     utterance.lang = language;
@@ -226,20 +228,31 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
     utterance.voice = voices.find((voice) => voice.voiceURI === voiceURI)
       ?? voices.find((voice) => voice.lang.toLowerCase().startsWith(language.slice(0, 2).toLowerCase()))
       ?? null;
-    utterance.onstart = () => setStatus("speaking");
+    utterance.onstart = () => {
+      if (activeRef.current && speechGenerationRef.current === generation) setStatus("speaking");
+    };
     utterance.onend = () => {
-      if (!activeRef.current) return;
+      if (!activeRef.current || speechGenerationRef.current !== generation) return;
       setStatus("listening");
       scheduleListen();
     };
     utterance.onerror = (event) => {
-      if (!activeRef.current || event.error === "canceled" || event.error === "interrupted") return;
+      if (!activeRef.current || speechGenerationRef.current !== generation || event.error === "canceled" || event.error === "interrupted") return;
       setError("The device could not play the spoken reply. The answer is shown above.");
       setStatus("listening");
       scheduleListen();
     };
     setStatus("speaking");
     window.speechSynthesis.speak(utterance);
+  }
+
+  function interruptAndListen() {
+    if (!activeRef.current) return;
+    speechGenerationRef.current += 1;
+    window.speechSynthesis.cancel();
+    setError(null);
+    setStatus("starting");
+    listen();
   }
 
   function toggleMute() {
@@ -268,6 +281,7 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
 
   function cleanup() {
     activeRef.current = false;
+    speechGenerationRef.current += 1;
     recognitionRef.current?.abort();
     recognitionRef.current = null;
     if (startTimerRef.current !== null) window.clearTimeout(startTimerRef.current);
@@ -304,13 +318,19 @@ export default forwardRef<VoiceConversationHandle, VoiceConversationProps>(funct
           <span className="voice-call-control-icon">{muted ? <MicOff size={23} /> : <Mic size={23} />}</span>
           <span>{muted ? "Unmute" : "Mute"}</span>
         </button>
+        {status === "speaking" && (
+          <button className="voice-call-action" onClick={interruptAndListen} aria-label="Interrupt speech and speak">
+            <span className="voice-call-control-icon"><Mic size={23} /></span>
+            <span>Interrupt</span>
+          </button>
+        )}
         <button className="voice-call-action end" onClick={stop} aria-label="End voice conversation">
           <span className="voice-call-control-icon"><X size={25} /></span>
           <span>End chat</span>
         </button>
       </div>
       <p className="voice-call-footnote">
-        Voice input and playback use speech features built into this device or browser. {recognitionMode === "local" ? "On-device only never falls back to remote recognition; if unsupported here, switch to Browser service in Settings to try again." : "Browser speech recognition may process audio remotely."} AI replies may be subject to usage limits.
+        Voice input and playback use speech features built into this device or browser. {recognitionMode === "local" ? "On-device only never falls back to remote recognition; if unsupported here, switch to Browser service in Settings to try again." : "Browser speech recognition may process audio remotely."} Tap Interrupt to stop playback and speak; automatic voice barge-in is not available in this browser mode. AI replies may be subject to usage limits.
       </p>
     </div>
   );

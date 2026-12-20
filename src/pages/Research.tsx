@@ -122,7 +122,7 @@ export default function Research() {
     try {
       setPlaceResult(await api<PlaceResearchResult>("/research/places", {
         method: "POST",
-        body: { query }
+        body: { query, readPages: true }
       }));
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : "Could not research that place or address.");
@@ -148,7 +148,7 @@ export default function Research() {
 
       <section className="panel stack">
         <h2><MapPin size={18} /> Live places and addresses</h2>
-        <p className="muted small">Search the public web for a named place, business, landmark, or address. Results are source snippets, not confirmed map listings or verified opening hours. Usage limits or charges may apply. Limited to 10 searches per hour.</p>
+        <p className="muted small">Search DuckDuckGo for a named place, business, landmark, or address, then read up to three source pages with Jina Reader when available. Results are not confirmed map listings or verified opening hours. Public services may rate-limit requests. Limited to 10 searches per hour.</p>
         {!status?.enabled && <Notice tone="warn">Live place research is currently unavailable.</Notice>}
         <form className="row wrap" onSubmit={searchPlaces}>
           <input className="input grow" value={placeQuery} maxLength={500} onChange={(event) => setPlaceQuery(event.target.value)}
@@ -161,6 +161,9 @@ export default function Research() {
           <div className="stack">
             <div className="row wrap">
               <span className="small muted">Searched {new Date(placeResult.searchedAt).toLocaleString()}</span>
+              {placeResult.pageReads.attempted > 0 && (
+                <span className="small muted">Read {placeResult.pageReads.succeeded} of {placeResult.pageReads.attempted} source pages</span>
+              )}
             </div>
             {placeResult.partial && <Notice tone="warn">Some sources were unavailable; findings may be incomplete.</Notice>}
             {!placeResult.sources.length ? <Notice tone="warn">No usable live source snippets were returned for this search.</Notice> : (
@@ -168,6 +171,9 @@ export default function Research() {
                 {placeResult.sources.map((source) => (
                   <li key={source.url}>
                     <a href={source.url} target="_blank" rel="noopener noreferrer nofollow"><strong>{source.title}</strong></a>
+                    <span className="small muted">
+                      {source.pageRead ? `Page read${source.extractedAt ? ` ${new Date(source.extractedAt).toLocaleString()}` : ""}` : "Search excerpt"}
+                    </span>
                     {source.publishedAt && <span className="small muted">Published {new Date(source.publishedAt).toLocaleDateString()}</span>}
                     <p className="small">{source.content}</p>
                   </li>
@@ -279,6 +285,7 @@ function Extractor({ enabled }: { enabled: boolean }) {
               url: result.source.url,
               publishedAt: result.source.publishedAt
             }]} label="Page source" />
+            <p className="small muted">Fetched {new Date(result.extractedAt).toLocaleString()}.</p>
           </div>
           <Notice tone="warn">{result.trustNotice}{result.truncated ? " The text was shortened to fit." : ""}</Notice>
           <div className="reader"><Markdown>{result.content}</Markdown></div>

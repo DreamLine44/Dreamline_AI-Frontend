@@ -39,7 +39,7 @@ export interface PlaceResearchResult {
   searchedAt: string;
   partial: boolean;
   pageReads: { attempted: number; succeeded: number };
-  sources: (Source & { content: string; pageRead?: boolean })[];
+  sources: (Source & { content: string; pageRead?: boolean; extractedAt?: string })[];
 }
 export interface JobOpportunity {
   title: string;

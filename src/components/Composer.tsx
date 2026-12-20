@@ -43,13 +43,13 @@ export interface ComposerProps {
   onVoiceStart?: () => void;
   onVoiceComplete?: (text: string, autoSend: boolean) => VoiceCompletionResult | Promise<VoiceCompletionResult>;
   onVoiceState?: (state: VoiceAssistantStatus) => void;
-  onLiveVoiceDelegation?: (
+  onLiveVoiceDelegation: (
     transcript: string,
     callId: string,
     sendResult: (content: string) => void,
     sendProgress: (text: string, final: boolean) => void
   ) => void;
-  onLiveVoiceInterrupt?: () => void;
+  onLiveVoiceInterrupt: () => void;
   onToggleVoiceResponses?: () => void;
   sending: boolean; preparingSend: boolean; queuedCount: number; onSend: () => void; onStop: () => void;
   maxInputBytes: number;
@@ -84,10 +84,6 @@ export default function Composer(p: ComposerProps) {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [p.text, p.inputRef]);
-
-  useEffect(() => {
-    if (browserVoiceActive) browserVoiceRef.current?.start();
-  }, [browserVoiceActive]);
 
   useEffect(() => {
     if (!p.sending || !recognitionRef.current) return;
@@ -341,11 +337,12 @@ export default function Composer(p: ComposerProps) {
       <LiveVoiceCall ref={liveVoiceRef} open={voiceConversationActive}
         language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
         onClose={() => setVoiceConversationActive(false)}
-        onDelegation={p.onLiveVoiceDelegation ?? (() => {})}
-        onInterrupt={p.onLiveVoiceInterrupt ?? (() => {})}
+        onDelegation={p.onLiveVoiceDelegation}
+        onInterrupt={p.onLiveVoiceInterrupt}
         onFallbackBrowserVoice={() => {
-          setVoiceConversationActive(false);
+          browserVoiceRef.current?.start();
           setBrowserVoiceActive(true);
+          setVoiceConversationActive(false);
         }} />
       <VoiceConversation ref={browserVoiceRef} open={browserVoiceActive}
         language={p.speechLanguage === "es-ES" ? "es-ES" : "en-US"}
@@ -356,7 +353,7 @@ export default function Composer(p: ComposerProps) {
         voiceVolume={prefs.voiceVolume}
         onClose={() => setBrowserVoiceActive(false)}
         onDelegation={(transcript, callId, sendResult) =>
-          p.onLiveVoiceDelegation?.(transcript, callId, sendResult, () => undefined)} />
+          p.onLiveVoiceDelegation(transcript, callId, sendResult, () => undefined)} />
       {monitoringBargeIn && <p className="voice-session" role="status">Listening locally for an interruption; microphone audio is not uploaded.</p>}
       <div className={`composer-box ${p.sending ? "busy" : ""}`}>
         {(p.files.length > 0 || hasTools) && (

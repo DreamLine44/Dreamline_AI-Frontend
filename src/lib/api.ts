@@ -54,7 +54,11 @@ async function send(path: string, options: Options, accept?: string): Promise<Re
     response = await fetch(`${BASE}${path}`, buildInit(options, accept));
   } catch (error) {
     if ((error as Error).name === "AbortError") throw error;
-    throw new ApiError("Cannot reach the server. Check that the backend is running and your connection is working.", 0, "NETWORK_ERROR");
+    throw new ApiError(
+      "Cannot reach DreamLine's API. Check that the backend is online and allows this site in CORS. For Vercel + Railway, verify VITE_API_BASE_URL ends in /api/v1 and Railway CLIENT_ORIGIN exactly matches the Vercel origin, then redeploy.",
+      0,
+      "NETWORK_ERROR"
+    );
   }
   if (!response.ok) throw await failure(response, hadToken, path);
   return response;
