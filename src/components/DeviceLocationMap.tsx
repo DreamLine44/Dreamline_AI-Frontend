@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
 import L, { type Circle, type CircleMarker, type Map as LeafletMap, type Marker, type TileLayer } from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -64,6 +64,8 @@ export default function DeviceLocationMap({
   const [basemap, setBasemap] = useState<Basemap>("google");
   const [tileError, setTileError] = useState(false);
   const [following, setFollowing] = useState(true);
+  const [googleSearch, setGoogleSearch] = useState("");
+  const [submittedGoogleSearch, setSubmittedGoogleSearch] = useState("");
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -253,6 +255,16 @@ export default function DeviceLocationMap({
     );
   }
 
+  function submitGoogleSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmittedGoogleSearch(googleSearch.trim());
+  }
+
+  const googleMapQuery = submittedGoogleSearch
+    ? `${submittedGoogleSearch} near ${location.latitude},${location.longitude}`
+    : `${location.latitude},${location.longitude}`;
+  const googleMapUrl = `https://www.google.com/maps?q=${encodeURIComponent(googleMapQuery)}&ll=${location.latitude},${location.longitude}&z=${Math.max(mapRef.current?.getZoom() ?? 18, 18)}&output=embed`;
+
   function fitNearbyPlaces() {
     const map = mapRef.current;
     if (!map || !placeMarkersRef.current.length) return;
@@ -297,13 +309,27 @@ export default function DeviceLocationMap({
         </div>
       </div>
       <div ref={mapWrapRef} className={`device-map-wrap${isFullscreen && document.fullscreenElement !== mapWrapRef.current ? " css-fullscreen" : ""}`}>
+        {basemap === "google" && (
+          <form className="google-map-search" onSubmit={submitGoogleSearch}>
+            <label className="sr-only" htmlFor="google-map-search">Search Google Maps near this location</label>
+            <input
+              id="google-map-search"
+              value={googleSearch}
+              onChange={(event) => setGoogleSearch(event.target.value)}
+              placeholder="Search garages, markets, areas..."
+            />
+            <button className="btn sm" type="submit">Search</button>
+          </form>
+        )}
         <div ref={containerRef} className="device-location-map" style={basemap === "google" ? { visibility: "hidden" } : undefined} role="application" aria-label="Map showing your device location and mapped nearby places" />
         {basemap === "google" && (
           <iframe
             className="device-location-google-map"
             title="Google Maps view"
-            src={`https://www.google.com/maps?q=${encodeURIComponent(`${location.latitude},${location.longitude}`)}&z=${Math.max(mapRef.current?.getZoom() ?? 18, 18)}&output=embed`}
+            key={`${googleMapUrl}:${location.userConfirmed ? "selected" : "device"}`}
+            src={googleMapUrl}
             loading="lazy"
+            allow="geolocation"
             referrerPolicy="strict-origin-when-cross-origin"
           />
         )}
@@ -335,7 +361,7 @@ export default function DeviceLocationMap({
       )}
       <p className="small muted">
         The map is loaded only when opened. Map services receive tile requests for the viewed area.
-        Google Maps is externally hosted and may not update instantly; imagery freshness varies. Satellite imagery and other basemaps are not live/real-time and imagery dates vary.
+        Google Maps is externally hosted and may not update instantly; place labels, imagery, and coverage vary by country and provider. Satellite imagery and other basemaps are not live/real-time and imagery dates vary.
         Orange pins show additional map results; place coverage is not exhaustive.
         {hasSeparatelyLinkedPlaces ? " Some nearby listings are linked separately instead of being overlaid on this map." : ""}
       </p>
