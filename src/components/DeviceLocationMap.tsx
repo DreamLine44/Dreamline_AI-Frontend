@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
+import { ExternalLink, LocateFixed, MapPin, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
 import L, { type Circle, type CircleMarker, type Map as LeafletMap, type Marker, type TileLayer } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Coordinates, Place } from "../lib/types";
@@ -108,7 +108,7 @@ export default function DeviceLocationMap({
       }),
       draggable: true,
       keyboard: true,
-      title: "Drag to select a location"
+      title: "Your location — drag to select another point"
     })
       .bindTooltip("Drag to select a location", { permanent: true, direction: "top", offset: [0, -12] })
       .on("dragstart", () => {
@@ -180,7 +180,7 @@ export default function DeviceLocationMap({
     if (following && map && !map.getBounds().pad(-0.2).contains(center)) {
       map.panTo(center, { animate: false });
     }
-  }, [following, location.accuracy, location.latitude, location.longitude]);
+  }, [following, location.accuracy, location.latitude, location.longitude, location.userConfirmed]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -271,25 +271,35 @@ export default function DeviceLocationMap({
   return (
     <div className="nearby-map-content">
       <div className="nearby-map-controls">
-        <div className="segmented" role="group" aria-label="Map style">
-          <button type="button" aria-pressed={basemap === "satellite"} onClick={() => setBasemap("satellite")}>Satellite</button>
-          <button type="button" aria-pressed={basemap === "streets"} onClick={() => setBasemap("streets")}>Streets</button>
+        <div className="nearby-map-layer">
+          <span className="nearby-map-control-label">Map layer</span>
+          <div className="segmented" role="group" aria-label="Map layer">
+            <button type="button" aria-pressed={basemap === "streets"} onClick={() => setBasemap("streets")}>Streets</button>
+            <button type="button" aria-pressed={basemap === "satellite"} onClick={() => setBasemap("satellite")}>Satellite</button>
+          </div>
         </div>
-        <div className="row wrap">
-          <button type="button" className="btn sm" onClick={centerOnDevice}>{location.userConfirmed ? "Center on selected pin" : "Center on me"}</button>
+        <div className="nearby-map-actions" role="group" aria-label="Map actions">
+          <button type="button" className="btn sm" onClick={centerOnDevice}>
+            <LocateFixed size={15} /> {location.userConfirmed ? "Center on pin" : "Center on me"}
+          </button>
           <a
             className="btn sm"
             href={googleMapsSearchUrl}
             target="_blank"
             rel="noopener noreferrer"
           >
-            <ExternalLink size={14} /> Open Google Maps
+            <ExternalLink size={14} /> Google Maps
           </a>
-          {mappablePlaceCount > 0 && <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>}
+          {mappablePlaceCount > 0 && (
+            <button type="button" className="btn sm" onClick={fitNearbyPlaces}>
+              <MapPin size={14} /> Fit {mappablePlaceCount} nearby {mappablePlaceCount === 1 ? "pin" : "pins"}
+            </button>
+          )}
           <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
-            {refreshing ? "Updating…" : "Refresh location"}
+            <RefreshCw size={14} className={refreshing ? "spin" : undefined} />
+            {refreshing ? "Updating…" : "Refresh"}
           </button>
-          <button type="button" className="btn sm" onClick={() => void toggleFullscreen()} aria-pressed={isFullscreen} title={isFullscreen ? "Exit full screen" : "View map full screen"}>
+          <button type="button" className="btn sm nearby-map-fullscreen" onClick={() => void toggleFullscreen()} aria-pressed={isFullscreen} title={isFullscreen ? "Exit full screen" : "View map full screen"}>
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />} {isFullscreen ? "Exit full screen" : "Full screen"}
           </button>
         </div>
@@ -323,8 +333,7 @@ export default function DeviceLocationMap({
         </div>
       )}
       <p className="small muted">
-        The map is loaded only when opened. Switching between Streets and Satellite changes the background layer only; the blue location marker, accuracy circle, and orange nearby pins remain on top. Google Maps opens separately. Map coverage varies; satellite imagery is not live and imagery dates vary.
-        Orange pins show additional map results; place coverage is not exhaustive.
+        Blue dot: device location. Blue circle: reported accuracy. Orange pins: nearby mapped places. Place coverage is incomplete, and satellite imagery is not live.
         {hasSeparatelyLinkedPlaces ? " Some nearby listings are linked separately instead of being overlaid on this map." : ""}
       </p>
       {sources.length > 0 && (

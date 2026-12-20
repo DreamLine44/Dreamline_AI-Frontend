@@ -369,6 +369,9 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .nearby-page .nearby-action-row .btn.danger-outline { color: var(--danger); }
 .nearby-page .field.inline { flex: 1 1 150px; }
 .nearby-page .field.inline .select { width: 100%; }
+.nearby-search-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: .65rem; }
+.nearby-search-controls .field.inline { min-width: 0; }
+.nearby-search-controls .btn { min-height: 44px; white-space: nowrap; }
 .nearby-result-context { color: var(--ink-3); font-size: .8rem; }
 .nearby-location-heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem; }
 .nearby-proximity-group { display: grid; gap: .65rem; }
@@ -376,6 +379,10 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .nearby-proximity-group h3 span { color: var(--ink-3); font-size: .78rem; font-weight: 500; }
 .nearby-map-summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .nearby-map-summary p { margin: .4rem 0 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.nearby-map-fix { display: flex; align-items: flex-start; gap: .65rem; min-width: 0; }
+.nearby-map-fix > svg { flex: none; margin-top: .2rem; color: var(--primary); }
+.nearby-map-fix > div { min-width: 0; }
+.nearby-map-fix strong { overflow-wrap: anywhere; }
 .nearby-search-location { display: flex; align-items: flex-start; gap: .6rem; padding: .65rem .75rem; border-radius: var(--r-md); background: var(--primary-soft); color: var(--ink-2); }
 .nearby-search-location > svg { flex: none; margin-top: .15rem; color: var(--primary); }
 .nearby-search-location span { display: grid; min-width: 0; gap: .1rem; }
@@ -390,7 +397,12 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .modal:has(.nearby-map-content) { width: calc(100vw - 2rem); max-width: 1100px; max-height: calc(100dvh - 2rem); }
 .modal:has(.nearby-map-content) .modal-body { padding-top: .5rem; }
 .nearby-map-content { display: grid; gap: .75rem; }
-.nearby-map-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem; }
+.nearby-map-controls { display: grid; gap: .65rem; }
+.nearby-map-layer { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.nearby-map-control-label { color: var(--ink-3); font-size: .76rem; font-weight: 650; }
+.nearby-map-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.nearby-map-actions .btn { min-height: 40px; }
+.nearby-map-actions .nearby-map-fullscreen { margin-left: auto; }
 .nearby-map-controls .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 .device-location-map { position: relative; z-index: 0; width: 100%; height: min(62dvh, 620px); min-height: 300px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); }
 .device-map-wrap { position: relative; }
@@ -439,6 +451,8 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
   .composer-note { display: none; } .setting-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: .45rem; }
   .setting-control { justify-self: start; width: 100%; }
   .nearby-location-grid { grid-template-columns: 1fr; }
+  .nearby-search-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nearby-search-controls > .btn { grid-column: 1 / -1; width: 100%; }
   .nearby-control-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {
@@ -451,11 +465,15 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
   .modal:has(.nearby-map-content) { width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
   .modal:has(.nearby-map-content) .modal-body { padding: .5rem .75rem .75rem; }
   .device-location-map { height: min(56dvh, 560px); min-height: 260px; }
-  .nearby-map-controls { align-items: stretch; }
-  .nearby-map-controls > .row { flex: 1 1 100%; }
-  .nearby-map-controls > .row .btn { flex: 1 1 auto; }
-  .nearby-map-controls .segmented { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .nearby-map-layer { align-items: stretch; flex-direction: column; gap: .3rem; }
+  .nearby-map-layer .segmented { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .nearby-map-controls .segmented button { justify-content: center; padding-inline: .35rem; text-align: center; }
+  .nearby-map-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nearby-map-actions .btn { min-width: 0; padding-inline: .5rem; white-space: nowrap; }
+  .nearby-map-actions .nearby-map-fullscreen { margin-left: 0; }
+}
+@media (max-width: 350px) {
+  .nearby-map-actions { grid-template-columns: minmax(0, 1fr); }
 }
 html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }

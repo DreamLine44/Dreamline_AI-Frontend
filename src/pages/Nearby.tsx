@@ -717,7 +717,7 @@ export default function NearbyPage() {
                 </span>
               </div>
             )}
-            <div className="row wrap">
+            <div className="nearby-search-controls">
               <label className="field inline">Looking for
                 <select className="select" value={category} onChange={(e) => {
                   nearbyRequestGeneration.current++;
@@ -873,12 +873,17 @@ export default function NearbyPage() {
           )}
         >
           <div className="nearby-map-summary">
-            <div>
-              <span className={`status-pill ${positionIsCurrent ? locationAccuracyMeters <= MAX_NEARBY_ACCURACY_METERS ? "ready" : "approximate" : "not_ready"}`}>
-                {positionIsCurrent ? "Current device fix" : device.coords ? "Last known fix" : "Waiting for location"}
-              </span>
-              {device.coords && <p className="small muted">{device.coords.latitude.toFixed(6)}, {device.coords.longitude.toFixed(6)} · ±{formatDistance(Math.round(device.coords.accuracy))} · {new Date(device.coords.timestamp).toLocaleTimeString()}</p>}
-              {nearbyAreaLabel && <p className="small muted">Area: {nearbyAreaLabel}</p>}
+            <div className="nearby-map-fix">
+              <MapPin size={19} aria-hidden="true" />
+              <div>
+                <div className="row wrap">
+                  <strong>{nearbyAreaLabel ?? place?.label ?? "Your location"}</strong>
+                  <span className={`status-pill ${positionIsCurrent ? locationAccuracyMeters <= MAX_NEARBY_ACCURACY_METERS ? "ready" : "approximate" : "not_ready"}`}>
+                    {positionIsCurrent ? "Current fix" : device.coords ? "Last known" : "Waiting"}
+                  </span>
+                </div>
+                {device.coords && <p className="small muted">{device.coords.latitude.toFixed(5)}, {device.coords.longitude.toFixed(5)} · ±{formatDistance(Math.round(device.coords.accuracy))} · {new Date(device.coords.timestamp).toLocaleTimeString()}</p>}
+              </div>
             </div>
             <div className="nearby-map-movement" role="status">
               <Activity size={16} />
