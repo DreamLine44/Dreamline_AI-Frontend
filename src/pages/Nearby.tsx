@@ -85,6 +85,7 @@ export default function NearbyPage() {
   const mapRouteHandled = useRef(false);
   const [lookupCoordinates, setLookupCoordinates] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
   const [category, setCategory] = useState("places");
+  const [placeNameQuery, setPlaceNameQuery] = useState("");
   const [radius, setRadius] = useState(5000);
   const [preciseLookup, setPreciseLookup] = useState(false);
   const positionIsCurrent = device.coords ? isLocationFresh(device.coords.timestamp) : false;
@@ -124,6 +125,8 @@ export default function NearbyPage() {
     onSuccess?: (value: T, location: LocationFix) => void
   ) {
     const needsFreshFix = name === "place" || name === "nearby";
+    const namedPlaceSearch = name === "nearby" && "query" in body &&
+      typeof body.query === "string" && body.query.trim().length > 0;
     const requestGeneration = name === "nearby" ? ++nearbyRequestGeneration.current : null;
     setBusy(name);
     if (name === "nearby") {
@@ -147,6 +150,10 @@ export default function NearbyPage() {
       if (maximumAccuracyMeters !== undefined && location.accuracy > maximumAccuracyMeters) {
         if (name === "nearby" && requestGeneration !== null && location.accuracy <= MAX_WEB_AREA_SEARCH_ACCURACY_METERS) {
           setLookupCoordinates({ latitude: location.latitude, longitude: location.longitude, accuracy: location.accuracy });
+          if (namedPlaceSearch) {
+            toast.error(`Place-name map search requires a fresh location accurate to ±${MAX_NEARBY_ACCURACY_METERS} m or better.`);
+            return;
+          }
           toast.info(`The ±${Math.round(location.accuracy)} m fix is too coarse for distance-verified map listings. Searching web sources by named area only.`);
           void researchLiveNearby(location, requestGeneration);
           return;
@@ -166,7 +173,7 @@ export default function NearbyPage() {
         : body;
       if (requestGeneration !== null) {
         setLookupCoordinates({ latitude: location.latitude, longitude: location.longitude, accuracy: location.accuracy });
-        void researchLiveNearby(location, requestGeneration);
+        if (!namedPlaceSearch) void researchLiveNearby(location, requestGeneration);
       }
       const result = await api<T>(path, { method: "POST", body: requestBody });
       if (requestGeneration !== null && requestGeneration !== nearbyRequestGeneration.current) return;
@@ -717,48 +724,67 @@ export default function NearbyPage() {
                 </span>
               </div>
             )}
-            <div className="nearby-search-controls">
-              <label className="field inline">Looking for
-                <select className="select" value={category} onChange={(e) => {
-                  nearbyRequestGeneration.current++;
-                  liveNearbyResearchControllerRef.current?.abort();
-                  liveNearbyResearchControllerRef.current = null;
-                  setLiveNearbyResearchBusy(false);
-                  setLiveNearbyResearch(null);
-                  setLiveNearbyResearchError(null);
-                  setBusy(null);
-                  setCategory(e.target.value);
-                  setNearby(null);
-                }}>{CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-              </label>
-              <label className="field inline">Within
-                <select className="select" value={radius} onChange={(e) => {
-                  nearbyRequestGeneration.current++;
-                  liveNearbyResearchControllerRef.current?.abort();
-                  liveNearbyResearchControllerRef.current = null;
-                  setLiveNearbyResearchBusy(false);
-                  setLiveNearbyResearch(null);
-                  setLiveNearbyResearchError(null);
-                  setBusy(null);
-                  setRadius(Number(e.target.value));
-                  setNearby(null);
-                }}>{RADII.map((r) => <option key={r} value={r}>{formatDistance(r)}</option>)}</select>
-              </label>
-              <button
-                className="btn primary"
-                disabled={!!busy}
-                title={`Map listings require accuracy within ${formatDistance(MAX_NEARBY_ACCURACY_METERS)}; less precise fixes can only search web sources by named area.`}
-                onClick={() => {
-                  void run<Nearby>("nearby", "/location/nearby", {
-                    ...pos,
-                    accuracy: device.coords?.accuracy,
-                    timestamp: device.coords?.timestamp,
-                    category,
-                    radiusMeters: radius
-                  }, setNearby, MAX_NEARBY_ACCURACY_METERS);
-                }}
-              >{busy === "nearby" ? <Spinner label="Searching places" /> : "Find places"}</button>
-            </div>
+            <form className="nearby-search-form" onSubmit={(event) => {
+              event.preventDefault();
+              const query = placeNameQuery.trim();
+              void run<Nearby>("nearby", "/location/nearby", {
+                ...pos,
+                accuracy: device.coords?.accuracy,
+                timestamp: device.coords?.timestamp,
+                category,
+                ...(query ? { query } : {}),
+                radiusMeters: radius
+              }, setNearby, MAX_NEARBY_ACCURACY_METERS);
+            }}>
+              <div className="nearby-search-controls">
+                <label className="field inline">Looking for
+                  <select className="select" value={category} onChange={(e) => {
+                    nearbyRequestGeneration.current++;
+                    liveNearbyResearchControllerRef.current?.abort();
+                    liveNearbyResearchControllerRef.current = null;
+                    setLiveNearbyResearchBusy(false);
+                    setLiveNearbyResearch(null);
+                    setLiveNearbyResearchError(null);
+                    setBusy(null);
+                    setCategory(e.target.value);
+                    setNearby(null);
+                  }}>{CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                </label>
+                <label className="field inline">Within
+                  <select className="select" value={radius} onChange={(e) => {
+                    nearbyRequestGeneration.current++;
+                    liveNearbyResearchControllerRef.current?.abort();
+                    liveNearbyResearchControllerRef.current = null;
+                    setLiveNearbyResearchBusy(false);
+                    setLiveNearbyResearch(null);
+                    setLiveNearbyResearchError(null);
+                    setBusy(null);
+                    setRadius(Number(e.target.value));
+                    setNearby(null);
+                  }}>{RADII.map((r) => <option key={r} value={r}>{formatDistance(r)}</option>)}</select>
+                </label>
+                <label className="field inline nearby-search-query">Place name (optional)
+                  <input
+                    className="input"
+                    type="search"
+                    value={placeNameQuery}
+                    minLength={2}
+                    maxLength={100}
+                    autoComplete="off"
+                    placeholder="e.g. a market or landmark"
+                    aria-describedby="nearby-name-search-help"
+                    onChange={(event) => setPlaceNameQuery(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="btn primary"
+                  disabled={!!busy}
+                  title={`Map listings require a fresh location accurate to ±${formatDistance(MAX_NEARBY_ACCURACY_METERS)} or better.`}
+                >{busy === "nearby" ? <Spinner label="Searching places" /> : placeNameQuery.trim() ? "Search by name" : "Find places"}</button>
+              </div>
+            </form>
+            <p className="small muted" id="nearby-name-search-help">Leave the name blank to search by category. Name searches use OpenStreetMap and only find places mapped there; results may be incomplete.</p>
             <p className="small muted">Map distances require a fresh fix accurate to ±100 m. Less precise fixes (up to ±5 km) can return named-area web leads only, without mapped distances. Live web leads are limited to 10 searches per hour.</p>
             <details className="nearby-details">
               <summary>Coverage and provider limits</summary>

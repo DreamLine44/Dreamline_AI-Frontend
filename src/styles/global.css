@@ -369,7 +369,7 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .nearby-page .nearby-action-row .btn.danger-outline { color: var(--danger); }
 .nearby-page .field.inline { flex: 1 1 150px; }
 .nearby-page .field.inline .select { width: 100%; }
-.nearby-search-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: .65rem; }
+.nearby-search-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: end; gap: .65rem; }
 .nearby-search-controls .field.inline { min-width: 0; }
 .nearby-search-controls .btn { min-height: 44px; white-space: nowrap; }
 .nearby-result-context { color: var(--ink-3); font-size: .8rem; }
@@ -452,6 +452,7 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
   .setting-control { justify-self: start; width: 100%; }
   .nearby-location-grid { grid-template-columns: 1fr; }
   .nearby-search-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nearby-search-controls .nearby-search-query { grid-column: 1 / -1; }
   .nearby-search-controls > .btn { grid-column: 1 / -1; width: 100%; }
   .nearby-control-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
