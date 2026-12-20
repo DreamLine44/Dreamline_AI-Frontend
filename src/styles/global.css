@@ -394,17 +394,10 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
 .nearby-map-controls .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 .device-location-map { position: relative; z-index: 0; width: 100%; height: min(62dvh, 620px); min-height: 300px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); }
 .device-map-wrap { position: relative; }
-.device-location-google-map { position: absolute; inset: 0; z-index: 1; width: 100%; height: min(62dvh, 620px); min-height: 300px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); }
-.google-map-search { position: absolute; z-index: 3; top: .65rem; left: .65rem; right: auto; width: min(390px, calc(100% - 1.3rem)); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .4rem; padding: .35rem; border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 94%, transparent); box-shadow: var(--shadow); }
-.google-map-search input { width: 100%; min-width: 0; height: 2.5rem; padding: .35rem .5rem; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink); }
-.google-map-search .btn { min-height: 2.5rem; white-space: nowrap; }
-.google-map-search input:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
 .device-map-wrap:fullscreen { width: 100%; height: 100%; background: var(--surface-2); }
 .device-map-wrap:fullscreen .device-location-map { height: 100%; min-height: 0; border: 0; border-radius: 0; }
-.device-map-wrap:fullscreen .device-location-google-map { height: 100%; min-height: 0; border: 0; border-radius: 0; }
 .device-map-wrap.css-fullscreen { position: fixed; inset: 0; z-index: 100; box-sizing: border-box; width: 100vw; height: 100dvh; padding: calc(env(safe-area-inset-top) + .5rem) calc(env(safe-area-inset-right) + .5rem) calc(env(safe-area-inset-bottom) + .5rem) calc(env(safe-area-inset-left) + .5rem); background: var(--surface-2); }
 .device-map-wrap.css-fullscreen .device-location-map { height: 100%; min-height: 0; border: 0; border-radius: 0; }
-.device-map-wrap.css-fullscreen .device-location-google-map { height: 100%; min-height: 0; border: 0; border-radius: 0; }
 .modal-backdrop:has(.device-map-wrap.css-fullscreen) { place-items: stretch; padding: 0; background: transparent; }
 .modal:has(.device-map-wrap.css-fullscreen) { width: auto; height: auto; max-width: none; max-height: none; overflow: visible; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .device-map-exit-fullscreen { position: absolute; z-index: 1000; top: calc(env(safe-area-inset-top) + .75rem); right: calc(env(safe-area-inset-right) + .75rem); display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border: 1px solid var(--line); border-radius: 50%; color: var(--ink); background: var(--surface); box-shadow: var(--shadow-pop); }
@@ -458,14 +451,11 @@ button { cursor: pointer; } button:disabled, input:disabled, select:disabled { c
   .modal:has(.nearby-map-content) { width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
   .modal:has(.nearby-map-content) .modal-body { padding: .5rem .75rem .75rem; }
   .device-location-map { height: min(56dvh, 560px); min-height: 260px; }
-  .device-location-google-map { height: min(56dvh, 560px); min-height: 260px; }
   .nearby-map-controls { align-items: stretch; }
   .nearby-map-controls > .row { flex: 1 1 100%; }
   .nearby-map-controls > .row .btn { flex: 1 1 auto; }
-  .nearby-map-controls .segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .nearby-map-controls .segmented { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .nearby-map-controls .segmented button { justify-content: center; padding-inline: .35rem; text-align: center; }
-  .device-map-wrap.css-fullscreen .device-location-google-map { height: 100%; min-height: 0; }
-  .device-map-wrap:fullscreen .device-location-google-map { height: 100%; min-height: 0; }
 }
 html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
 import L, { type Circle, type CircleMarker, type Map as LeafletMap, type Marker, type TileLayer } from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -6,9 +6,9 @@ import type { Coordinates, Place } from "../lib/types";
 import { formatDistance } from "../lib/format";
 import { encodePlusCode } from "../lib/plusCode";
 
-type Basemap = "google" | "satellite" | "streets";
+type Basemap = "satellite" | "streets";
 
-const BASEMAPS: Record<Exclude<Basemap, "google">, { url: string; attribution: string; maxZoom: number }> = {
+const BASEMAPS: Record<Basemap, { url: string; attribution: string; maxZoom: number }> = {
   satellite: {
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Imagery © Esri, Maxar, Earthstar Geographics; imagery dates vary and may be older",
@@ -22,10 +22,10 @@ const BASEMAPS: Record<Exclude<Basemap, "google">, { url: string; attribution: s
 };
 
 function zoomForAccuracy(accuracy: number) {
-  if (accuracy <= 50) return 19;
-  if (accuracy <= 150) return 18;
-  if (accuracy <= 500) return 16;
-  return 14;
+  if (accuracy <= 50) return 17;
+  if (accuracy <= 150) return 16;
+  if (accuracy <= 500) return 15;
+  return 13;
 }
 
 function placePopup(place: Place) {
@@ -61,11 +61,9 @@ export default function DeviceLocationMap({
   const onLocationConfirmRef = useRef(onLocationConfirm);
   onLocationConfirmRef.current = onLocationConfirm;
   const placeMarkersRef = useRef<CircleMarker[]>([]);
-  const [basemap, setBasemap] = useState<Basemap>("google");
+  const [basemap, setBasemap] = useState<Basemap>("streets");
   const [tileError, setTileError] = useState(false);
   const [following, setFollowing] = useState(true);
-  const [googleSearch, setGoogleSearch] = useState("");
-  const [submittedGoogleSearch, setSubmittedGoogleSearch] = useState("");
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -153,11 +151,6 @@ export default function DeviceLocationMap({
     if (tileLayerRef.current && map.hasLayer(tileLayerRef.current)) {
       map.removeLayer(tileLayerRef.current);
     }
-    if (basemap === "google") {
-      tileLayerRef.current = null;
-      setTileError(false);
-      return;
-    }
     const source = BASEMAPS[basemap];
     const layer = L.tileLayer(source.url, {
       attribution: source.attribution,
@@ -184,7 +177,9 @@ export default function DeviceLocationMap({
       fillOpacity: location.userConfirmed ? 0 : 0.18
     });
     deviceMarkerRef.current?.setLatLng(center);
-    if (following && map) map.panTo(center, { animate: false });
+    if (following && map && !map.getBounds().pad(-0.2).contains(center)) {
+      map.panTo(center, { animate: false });
+    }
   }, [following, location.accuracy, location.latitude, location.longitude]);
 
   useEffect(() => {
@@ -255,16 +250,7 @@ export default function DeviceLocationMap({
     );
   }
 
-  function submitGoogleSearch(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSubmittedGoogleSearch(googleSearch.trim());
-  }
-
-  const googleMapQuery = submittedGoogleSearch
-    ? `${submittedGoogleSearch} near ${location.latitude},${location.longitude}`
-    : `${location.latitude},${location.longitude}`;
-  const googleMapUrl = `https://www.google.com/maps?q=${encodeURIComponent(googleMapQuery)}&ll=${location.latitude},${location.longitude}&z=16&output=embed`;
-  const googleMapsSearchUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(googleMapQuery)}`;
+  const googleMapsSearchUrl = `https://www.google.com/maps/search/?api=1&query=${location.latitude},${location.longitude}`;
 
   function fitNearbyPlaces() {
     const map = mapRef.current;
@@ -286,7 +272,6 @@ export default function DeviceLocationMap({
     <div className="nearby-map-content">
       <div className="nearby-map-controls">
         <div className="segmented" role="group" aria-label="Map style">
-          <button type="button" aria-pressed={basemap === "google"} onClick={() => setBasemap("google")}>Google Maps</button>
           <button type="button" aria-pressed={basemap === "satellite"} onClick={() => setBasemap("satellite")}>Satellite</button>
           <button type="button" aria-pressed={basemap === "streets"} onClick={() => setBasemap("streets")}>Streets</button>
         </div>
@@ -300,12 +285,7 @@ export default function DeviceLocationMap({
           >
             <ExternalLink size={14} /> Open Google Maps
           </a>
-          {basemap === "google" && mappablePlaceCount > 0 && (
-            <button type="button" className="btn sm" onClick={() => setBasemap("streets")}>Show nearby pins</button>
-          )}
-          {basemap !== "google" && mappablePlaceCount > 0 && (
-            <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>
-          )}
+          {mappablePlaceCount > 0 && <button type="button" className="btn sm" onClick={fitNearbyPlaces}>Fit nearby pins</button>}
           <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "Updating…" : "Refresh location"}
           </button>
@@ -315,30 +295,7 @@ export default function DeviceLocationMap({
         </div>
       </div>
       <div ref={mapWrapRef} className={`device-map-wrap${isFullscreen && document.fullscreenElement !== mapWrapRef.current ? " css-fullscreen" : ""}`}>
-        {basemap === "google" && (
-          <form className="google-map-search" onSubmit={submitGoogleSearch}>
-            <label className="sr-only" htmlFor="google-map-search">Search an area or place near this location</label>
-            <input
-              id="google-map-search"
-              value={googleSearch}
-              onChange={(event) => setGoogleSearch(event.target.value)}
-              placeholder="Search an area or place…"
-            />
-            <button className="btn sm" type="submit">Search</button>
-          </form>
-        )}
-        <div ref={containerRef} className="device-location-map" style={basemap === "google" ? { visibility: "hidden" } : undefined} role="application" aria-label="Map showing your device location and mapped nearby places" />
-        {basemap === "google" && (
-          <iframe
-            className="device-location-google-map"
-            title="Google Maps view"
-            key={`${googleMapUrl}:${location.userConfirmed ? "selected" : "device"}`}
-            src={googleMapUrl}
-            loading="lazy"
-            allow="geolocation"
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
-        )}
+        <div ref={containerRef} className="device-location-map" role="application" aria-label="Map showing your device location and mapped nearby places" />
         {isFullscreen && (
           <button type="button" className="device-map-exit-fullscreen" onClick={() => void toggleFullscreen()} aria-label="Exit full screen map" title="Exit full screen">
             <X size={20} />
@@ -349,7 +306,7 @@ export default function DeviceLocationMap({
       <div className="nearby-map-legend">
         <span><i className="map-legend-device" />{location.userConfirmed ? "User-set map pin" : "Device estimate"}</span>
         {!location.userConfirmed && <span><i className="map-legend-accuracy" />Reported accuracy area · ±{formatDistance(Math.round(location.accuracy))}</span>}
-        {basemap !== "google" && mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
+        {mappablePlaceCount > 0 && <span><i className="map-legend-place" />Mapped nearby places</span>}
       </div>
       {dragging && (
         <div className="drag-instruction" role="status">
@@ -366,11 +323,8 @@ export default function DeviceLocationMap({
         </div>
       )}
       <p className="small muted">
-        The map is loaded only when opened. Map services receive tile requests for the viewed area.
-        Google Maps is externally hosted and may not update instantly; place labels, imagery, and coverage vary by country and provider. Satellite imagery and other basemaps are not live/real-time and imagery dates vary.
-        {basemap === "google"
-          ? "Google Maps is an external map layer; switch to Streets or Satellite to see DreamLine's orange nearby-result pins. "
-          : "Orange pins show additional map results; place coverage is not exhaustive. "}
+        The map is loaded only when opened. Switching between Streets and Satellite changes the background layer only; the blue location marker, accuracy circle, and orange nearby pins remain on top. Google Maps opens separately. Map coverage varies; satellite imagery is not live and imagery dates vary.
+        Orange pins show additional map results; place coverage is not exhaustive.
         {hasSeparatelyLinkedPlaces ? " Some nearby listings are linked separately instead of being overlaid on this map." : ""}
       </p>
       {sources.length > 0 && (
